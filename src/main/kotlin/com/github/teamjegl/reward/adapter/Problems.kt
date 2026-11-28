@@ -29,14 +29,23 @@ class Problems(
     ) {
         val problem =
             when (failure) {
-                is RewardFailure -> Problem(rewardStatus(failure.code), failure.code)
-                is HttpMessageNotReadableException -> Problem(400, "VALIDATION_FAILED")
+                is RewardFailure -> {
+                    Problem(rewardStatus(failure.code), failure.code)
+                }
+
+                is HttpMessageNotReadableException -> {
+                    Problem(400, "VALIDATION_FAILED")
+                }
+
                 is ErrorResponse -> {
                     failure.headers.forEach { name, values -> values.forEach { response.addHeader(name, it) } }
                     val status = failure.statusCode.value()
                     Problem(status, requestCodes[status] ?: "REQUEST_REJECTED")
                 }
-                else -> Problem(500, "INTERNAL_ERROR")
+
+                else -> {
+                    Problem(500, "INTERNAL_ERROR")
+                }
             }
         write(request, response, problem.status, problem.code)
     }
@@ -80,7 +89,10 @@ class Problems(
         )
     }
 
-    private data class Problem(val status: Int, val code: String)
+    private data class Problem(
+        val status: Int,
+        val code: String,
+    )
 
     private companion object {
         val traceparent = Regex("00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}")

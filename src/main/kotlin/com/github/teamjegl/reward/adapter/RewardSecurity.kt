@@ -57,25 +57,32 @@ class RewardSecurity(
     }
 
     @Bean
-    fun security(http: HttpSecurity, problems: Problems): SecurityFilterChain {
-        http.csrf { it.disable() }
+    fun security(
+        http: HttpSecurity,
+        problems: Problems,
+    ): SecurityFilterChain {
+        http
+            .csrf { it.disable() }
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests {
-                it.requestMatchers(
-                    HttpMethod.GET,
-                    "/api/v1/rewards/me",
-                    "/api/v1/experience-ledger-entries",
-                    "/api/v1/point-ledger-entries",
-                ).access(access("reward:read", ::userToken))
-                it.requestMatchers(HttpMethod.POST, "/api/v1/experience-grants", "/api/v1/point-credits")
+                it
+                    .requestMatchers(
+                        HttpMethod.GET,
+                        "/api/v1/rewards/me",
+                        "/api/v1/experience-ledger-entries",
+                        "/api/v1/point-ledger-entries",
+                    ).access(access("reward:read", ::userToken))
+                it
+                    .requestMatchers(HttpMethod.POST, "/api/v1/experience-grants", "/api/v1/point-credits")
                     .access(access("reward:credit") { jwt -> serviceToken(jwt, settings.creditClients) })
-                it.requestMatchers(HttpMethod.POST, "/api/v1/point-debits")
+                it
+                    .requestMatchers(HttpMethod.POST, "/api/v1/point-debits")
                     .access(access("reward.point:debit") { jwt -> serviceToken(jwt, settings.debitClients) })
-                it.requestMatchers(HttpMethod.POST, "/api/v1/admin/reward-adjustments")
+                it
+                    .requestMatchers(HttpMethod.POST, "/api/v1/admin/reward-adjustments")
                     .access(access("reward:adjust", ::adminToken))
                 it.anyRequest().denyAll()
-            }
-            .oauth2ResourceServer {
+            }.oauth2ResourceServer {
                 it.jwt { }
                 it.authenticationEntryPoint { request, response, _ ->
                     val challenge =
@@ -101,7 +108,10 @@ class RewardSecurity(
         return http.build()
     }
 
-    private fun access(scope: String, allowed: (Jwt) -> Boolean): AuthorizationManager<RequestAuthorizationContext> =
+    private fun access(
+        scope: String,
+        allowed: (Jwt) -> Boolean,
+    ): AuthorizationManager<RequestAuthorizationContext> =
         AuthorizationManager { authentication, context ->
             val token = authentication.get() as? JwtAuthenticationToken
             val hasScope = token?.authorities?.any { it.authority == "SCOPE_$scope" } == true
@@ -114,7 +124,10 @@ class RewardSecurity(
             jwt.getClaimAsStringList("amr").orEmpty().contains("mfa") &&
             jwt.getClaimAsStringList("roles").orEmpty().any(settings.adjustmentRoles::contains)
 
-    private fun serviceToken(jwt: Jwt, clients: Set<String>): Boolean =
+    private fun serviceToken(
+        jwt: Jwt,
+        clients: Set<String>,
+    ): Boolean =
         jwt.subject in clients && jwt.subject == jwt.getClaimAsString("client_id") &&
             serviceForbiddenClaims.none(jwt.claims::containsKey)
 
@@ -141,13 +154,16 @@ class RewardSecurity(
     }
 
     private fun validLifetime(jwt: Jwt): Boolean {
-        val issued = jwt.issuedAt ?: return false
-        val expires = jwt.expiresAt ?: return false
-        return issued <= Instant.now().plusSeconds(60) && expires > issued && expires <= issued.plusSeconds(900)
+        val issued = jwt.issuedAt
+        val expires = jwt.expiresAt
+        return issued != null && expires != null &&
+            issued <= Instant.now().plusSeconds(60) && expires > issued && expires <= issued.plusSeconds(900)
     }
 
-    private fun Map<String, Any?>.nonemptyString(name: String, max: Int) =
-        (get(name) as? String)?.let { it.isNotBlank() && it.length <= max } == true
+    private fun Map<String, Any?>.nonemptyString(
+        name: String,
+        max: Int,
+    ) = (get(name) as? String)?.let { it.isNotBlank() && it.length <= max } == true
 
     private companion object {
         val userClaims = setOf("roles", "auth_time", "amr", "sid")

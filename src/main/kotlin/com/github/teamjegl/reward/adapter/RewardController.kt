@@ -23,7 +23,9 @@ class RewardController(
     private val rewards: RewardService,
 ) {
     @GetMapping("/api/v1/rewards/me")
-    fun summary(@AuthenticationPrincipal jwt: Jwt) = rewards.summary(parseId(checkNotNull(jwt.subject)))
+    fun summary(
+        @AuthenticationPrincipal jwt: Jwt,
+    ) = rewards.summary(parseId(checkNotNull(jwt.subject)))
 
     @GetMapping("/api/v1/experience-ledger-entries")
     fun experience(
@@ -74,8 +76,15 @@ class RewardController(
         return mutate(jwt, key, change, body.userId, body.amount, body.reason)
     }
 
-    private fun mutate(jwt: Jwt, key: String, change: Change, userId: String, amount: Long, source: SourceRequest) =
-        rewards.apply(
+    private fun mutate(
+        jwt: Jwt,
+        key: String,
+        change: Change,
+        userId: String,
+        amount: Long,
+        source: SourceRequest,
+    ) = rewards
+        .apply(
             Mutation(
                 parseId(key),
                 checkNotNull(jwt.subject),
@@ -86,7 +95,12 @@ class RewardController(
             ),
         ).response()
 
-    private fun page(jwt: Jwt, asset: Asset, cursor: String?, limit: Int): Map<String, Any?> {
+    private fun page(
+        jwt: Jwt,
+        asset: Asset,
+        cursor: String?,
+        limit: Int,
+    ): Map<String, Any?> {
         val page = rewards.page(parseId(checkNotNull(jwt.subject)), asset, cursor, limit)
         return mapOf(
             "items" to page.items.map { it.response() },
@@ -111,10 +125,26 @@ class RewardController(
         }
 }
 
-data class CreditRequest(val userId: String, val amount: Long, val source: SourceRequest)
+data class CreditRequest(
+    val userId: String,
+    val amount: Long,
+    val source: SourceRequest,
+)
 
-data class DebitRequest(val userId: String, val amount: Long, val reason: SourceRequest)
+data class DebitRequest(
+    val userId: String,
+    val amount: Long,
+    val reason: SourceRequest,
+)
 
-data class AdjustmentRequest(val userId: String, val asset: Asset, val amount: Long, val reason: SourceRequest)
+data class AdjustmentRequest(
+    val userId: String,
+    val asset: Asset,
+    val amount: Long,
+    val reason: SourceRequest,
+)
 
-data class SourceRequest(val type: String, val id: String)
+data class SourceRequest(
+    val type: String,
+    val id: String,
+)

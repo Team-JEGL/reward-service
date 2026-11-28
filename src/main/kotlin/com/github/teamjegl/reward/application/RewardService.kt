@@ -54,15 +54,20 @@ class RewardService(
         return LedgerPage(items, if (hasNext) encode(items.last().id) else null, hasNext)
     }
 
-    private fun add(balance: Long, delta: Long): Long =
+    private fun add(
+        balance: Long,
+        delta: Long,
+    ): Long =
         try {
             Math.addExact(balance, delta)
         } catch (_: ArithmeticException) {
             throw RewardFailure("REWARD_BALANCE_OVERFLOW")
         }
 
-    private fun encode(id: UUID) =
-        Base64.getUrlEncoder().withoutPadding().encodeToString(id.toString().toByteArray(Charsets.US_ASCII))
+    private fun encode(id: UUID): String {
+        val bytes = id.toString().toByteArray(Charsets.US_ASCII)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
 
     private fun decode(cursor: String): UUID =
         try {

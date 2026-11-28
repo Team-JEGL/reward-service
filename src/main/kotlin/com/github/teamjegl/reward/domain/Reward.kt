@@ -17,7 +17,10 @@ enum class Change(
     POINT_ADJUSTMENT(Asset.POINT, true),
 }
 
-data class Source(val type: String, val id: UUID)
+data class Source(
+    val type: String,
+    val id: UUID,
+)
 
 data class Mutation(
     val key: UUID,

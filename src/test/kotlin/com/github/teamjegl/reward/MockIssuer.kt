@@ -55,7 +55,12 @@ object MockIssuer {
             claims["amr"] = listOf("mfa", "otp")
         }
         claims.putAll(overrides)
-        val header = JWSHeader.Builder(JWSAlgorithm.RS256).keyID(kid).type(JOSEObjectType("at+jwt")).build()
+        val header =
+            JWSHeader
+                .Builder(JWSAlgorithm.RS256)
+                .keyID(kid)
+                .type(JOSEObjectType("at+jwt"))
+                .build()
         return JWSObject(header, Payload(claims)).apply { sign(RSASSASigner(key)) }.serialize()
     }
 }

@@ -13,7 +13,7 @@ paths:
   /api/v1/rewards/me:
     get:
       operationId: getMyRewardSummary
-      summary: 내 XP·레벨·재화 요약
+      summary: 내 XP·재화 요약
       security:
         - platformOidc:
             - reward:read
@@ -433,7 +433,7 @@ components:
             type:
               type: string
               pattern: ^[A-Z][A-Z0-9_]*$
-              description: CREDIT은 RewardSource.type, DEBIT은 소비처 유형(D-B06)
+              description: 지급, 차감 또는 조정 사유 유형
             id:
               $ref: "#/components/schemas/Uuid7"
           additionalProperties: false
@@ -598,7 +598,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Conflict:
-      description: 상태 충돌 또는 같은 Idempotency-Key 처리 중
+      description: 잔액 부족 또는 잔액 범위 초과
       content:
         application/problem+json:
           schema:
