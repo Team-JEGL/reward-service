@@ -20,12 +20,14 @@ class JdbcRewardStore(
     private val db: JdbcClient,
 ) : RewardStore {
     override fun lockRequest(mutation: Mutation): LedgerEntry? {
-        // A collision only serializes unrelated requests. The unique constraint compares full keys.
-        db
-            .sql("SELECT 1 FROM pg_advisory_xact_lock(hashtextextended(:key, 0))")
-            .param("key", "${mutation.actor}:${mutation.key}")
-            .query(Int::class.javaObjectType)
-            .single()
+        // Full keys are compared by the unique constraint; advisory hash collisions can cause a retry.
+        val acquired =
+            db
+                .sql("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))")
+                .param("key", "${mutation.actor}:${mutation.key}")
+                .query(Boolean::class.javaObjectType)
+                .single()
+        if (!acquired) throw RewardFailure("IDEMPOTENCY_REQUEST_IN_PROGRESS")
         return db
             .sql("SELECT * FROM reward_ledger_entry WHERE actor = :actor AND request_key = :key")
             .param("actor", mutation.actor)

@@ -28,9 +28,7 @@ import java.time.Instant
 data class RewardSecurityProperties(
     val issuer: String,
     val jwkSetUri: String = "",
-    val creditClients: Set<String> = emptySet(),
     val debitClients: Set<String> = emptySet(),
-    val adjustmentRoles: Set<String> = emptySet(),
 )
 
 @Configuration(proxyBeanMethods = false)
@@ -65,6 +63,7 @@ class RewardSecurity(
             .csrf { it.disable() }
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests {
+                it.requestMatchers(HttpMethod.GET, "/api/v1/level-policy").permitAll()
                 it
                     .requestMatchers(
                         HttpMethod.GET,
@@ -73,14 +72,8 @@ class RewardSecurity(
                         "/api/v1/point-ledger-entries",
                     ).access(access("reward:read", ::userToken))
                 it
-                    .requestMatchers(HttpMethod.POST, "/api/v1/experience-grants", "/api/v1/point-credits")
-                    .access(access("reward:credit") { jwt -> serviceToken(jwt, settings.creditClients) })
-                it
                     .requestMatchers(HttpMethod.POST, "/api/v1/point-debits")
                     .access(access("reward.point:debit") { jwt -> serviceToken(jwt, settings.debitClients) })
-                it
-                    .requestMatchers(HttpMethod.POST, "/api/v1/admin/reward-adjustments")
-                    .access(access("reward:adjust", ::adminToken))
                 it.anyRequest().denyAll()
             }.oauth2ResourceServer {
                 it.jwt { }
@@ -119,11 +112,6 @@ class RewardSecurity(
             AuthorizationDecision(token != null && hasScope && allowed(token.token))
         }
 
-    private fun adminToken(jwt: Jwt): Boolean =
-        userToken(jwt) &&
-            jwt.getClaimAsStringList("amr").orEmpty().contains("mfa") &&
-            jwt.getClaimAsStringList("roles").orEmpty().any(settings.adjustmentRoles::contains)
-
     private fun serviceToken(
         jwt: Jwt,
         clients: Set<String>,
@@ -137,12 +125,9 @@ class RewardSecurity(
 
     private fun validateClaims(jwt: Jwt): OAuth2TokenValidatorResult {
         val raw = SignedJWT.parse(jwt.tokenValue).payload.toJSONObject()
-        val audience = raw["aud"]
-        val audienceArrayRequired = jwt.subject != jwt.getClaimAsString("client_id")
         val valid =
             jwt.headers["kid"] is String && (jwt.headers["kid"] as String).isNotBlank() &&
                 jwt.audience.orEmpty().contains("reward-service") &&
-                (!audienceArrayRequired || audience is List<*>) &&
                 validLifetime(jwt) &&
                 raw.nonemptyString("sub", 255) && raw.nonemptyString("client_id", 255) &&
                 raw.nonemptyString("jti", 255) && raw["scope"] is String

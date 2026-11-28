@@ -1,8 +1,15 @@
+# reward-service OpenAPI 3.1 계약 초안 (v0.1.0-draft).
+# components 중 platform-common/openapi/common-components.yaml 과 같은 이름의 항목은 공통 원본의 복사본이다.
+# 직접 수정하지 말고 공통 원본을 고친 뒤 동기화한다(validate-contracts.mjs 가 불일치를 실패로 보고).
 openapi: 3.1.0
 info:
   title: reward-service API
   version: 0.1.0-draft
-  description: Phase 07 XP and point ledger.
+  description: |
+    XP·레벨·게임 재화(포인트)와 원장(초안). XP와 재화는 독립(ADR 030), 현재 값과 원장은 같은 트랜잭션(ADR 032).
+    지급은 주로 `challenge.participation.completed.v1` 소비로 일어나며 동기 지급 API는 두지 않는다.
+    **지급량·레벨 표·최대 레벨·재화 명칭·소비처·정정 정책은 미확정**(D-B01~B06, B11)이므로 스키마 구조만 정의하고 값은 정하지 않는다.
+    관리자 지급·정정 API는 정정 정책(D-B11)과 권한 매트릭스(D-B16) 확정 후 추가.
 jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
 servers:
   - url: https://api.platform.invalid
@@ -13,17 +20,29 @@ paths:
   /api/v1/rewards/me:
     get:
       operationId: getMyRewardSummary
-      summary: 내 XP·재화 요약
+      summary: 내 XP·레벨·재화 요약
       security:
         - platformOidc:
             - reward:read
       responses:
         "200":
-          description: 요약. 지급 이력이 없는 사용자도 초기값으로 응답(404 아님)
+          description: |
+            지급 이력이 없는 사용자도 잔액과 XP 합계를 0으로 반환한다.
+            D-B05 확정 전에는 레벨 필드 3개가 생략된다. 이 응답은 아래 목표 RewardSummary 스키마와 차이가 있다.
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/RewardSummary"
+              examples:
+                fixture:
+                  summary: 테스트 픽스처 값 — 정책 아님
+                  value:
+                    userId: 01a22161-fe80-7000-8000-00000000a001
+                    totalExperience: 110
+                    level: 2
+                    levelPolicyVersion: 1
+                    nextLevelRequiredTotalExperience: 300
+                    pointBalance: 30
         "401":
           $ref: "#/components/responses/Unauthorized"
         "403":
@@ -78,7 +97,12 @@ paths:
     post:
       operationId: debitPoints
       summary: (서비스 전용) 재화 차감
-      description: Requires an explicitly allowed service client.
+      description: |
+        소비처 미확정(D-B06)으로 현재 허용 클라이언트가 없다. 계약만 예약한다.
+        잔액 부족은 409 REWARD_POINT_INSUFFICIENT_BALANCE. 동시 차감은 원자적 조건부 갱신으로 음수 잔액을 막는다.
+        차감은 XP·레벨에 영향을 주지 않는다.
+      x-pending-decision:
+        - D-B06
       security:
         - platformOidc:
             - reward.point:debit
@@ -104,88 +128,36 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "409":
-          description: REWARD_POINT_INSUFFICIENT_BALANCE or REWARD_BALANCE_OVERFLOW
+          description: REWARD_POINT_INSUFFICIENT_BALANCE, IDEMPOTENCY_REQUEST_IN_PROGRESS
           content:
             application/problem+json:
               schema:
                 $ref: "#/components/schemas/Problem"
         "422":
           $ref: "#/components/responses/UnprocessableContent"
-  /api/v1/experience-grants:
-    post:
-      operationId: grantExperience
-      security: [{platformOidc: ['reward:credit']}]
-      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/CreditRequest' }
+  /api/v1/level-policy:
+    get:
+      operationId: getCurrentLevelPolicy
+      summary: 현재 레벨 표 (비로그인 허용)
+      description: 레벨별 필요 누적 XP와 최대 레벨. 값은 D-B05 확정 후 관리자 데이터로 입력된다.
+      x-pending-decision:
+        - D-B05
+      security:
+        - {}
+        - platformOidc: []
       responses:
-        '201':
-          description: Experience entry
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/ExperienceLedgerEntry' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '422': { $ref: '#/components/responses/UnprocessableContent' }
-  /api/v1/point-credits:
-    post:
-      operationId: creditPoints
-      security: [{platformOidc: ['reward:credit']}]
-      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: { $ref: '#/components/schemas/CreditRequest' }
-      responses:
-        '201':
-          description: Point entry
-          content:
-            application/json:
-              schema: { $ref: '#/components/schemas/PointLedgerEntry' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '422': { $ref: '#/components/responses/UnprocessableContent' }
-  /api/v1/admin/reward-adjustments:
-    post:
-      operationId: adjustReward
-      description: Requires MFA and an explicitly configured role.
-      security: [{platformOidc: ['reward:adjust']}]
-      parameters: [{ $ref: '#/components/parameters/IdempotencyKey' }]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [userId, asset, amount, reason]
-              properties:
-                userId: { $ref: '#/components/schemas/Uuid7' }
-                asset: { enum: [EXPERIENCE, POINT] }
-                amount: { type: integer, format: int64, not: { const: 0 } }
-                reason: { $ref: '#/components/schemas/LedgerSource' }
-      responses:
-        '201':
-          description: Adjustment entry
+        "200":
+          description: 레벨 표
           content:
             application/json:
               schema:
-                oneOf:
-                  - { $ref: '#/components/schemas/ExperienceLedgerEntry' }
-                  - { $ref: '#/components/schemas/PointLedgerEntry' }
-        '400': { $ref: '#/components/responses/BadRequest' }
-        '401': { $ref: '#/components/responses/Unauthorized' }
-        '403': { $ref: '#/components/responses/Forbidden' }
-        '409': { $ref: '#/components/responses/Conflict' }
-        '422': { $ref: '#/components/responses/UnprocessableContent' }
+                $ref: "#/components/schemas/LevelPolicy"
+        "503":
+          description: D-B05 정책 미설정 (REWARD_LEVEL_POLICY_UNCONFIGURED)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
 components:
   securitySchemes:
     platformOidc:
@@ -195,21 +167,6 @@ components:
         사용자 토큰과 서비스(client_credentials) 토큰 모두 이 스킴을 쓰며 요구 scope로 구분한다. AUTH_INTERFACE.md.
       openIdConnectUrl: https://auth.platform.invalid/.well-known/openid-configuration
   schemas:
-    CreditRequest:
-      type: object
-      additionalProperties: false
-      required: [userId, amount, source]
-      properties:
-        userId: { $ref: '#/components/schemas/Uuid7' }
-        amount: { type: integer, format: int64, minimum: 1 }
-        source: { $ref: '#/components/schemas/LedgerSource' }
-    LedgerSource:
-      type: object
-      additionalProperties: false
-      required: [type, id]
-      properties:
-        type: { type: string, pattern: '^[A-Z][A-Z0-9_]{0,63}$' }
-        id: { $ref: '#/components/schemas/Uuid7' }
     Uuid7:
       type: string
       format: uuid
@@ -351,6 +308,9 @@ components:
       required:
         - userId
         - totalExperience
+        - level
+        - levelPolicyVersion
+        - nextLevelRequiredTotalExperience
         - pointBalance
       properties:
         userId:
@@ -358,6 +318,18 @@ components:
         totalExperience:
           type: integer
           minimum: 0
+        level:
+          type: integer
+          minimum: 0
+        levelPolicyVersion:
+          type: integer
+          minimum: 1
+        nextLevelRequiredTotalExperience:
+          description: 최대 레벨이면 null
+          type:
+            - integer
+            - "null"
+          minimum: 1
         pointBalance:
           type: integer
           minimum: 0
@@ -375,12 +347,13 @@ components:
           $ref: "#/components/schemas/Uuid7"
         amount:
           type: integer
-          description: Signed experience change
+          minimum: 1
+          description: 정정(음수) 항목은 D-B11 확정 후 추가
         totalExperienceAfter:
           type: integer
-          minimum: 0
+          minimum: 1
         source:
-          $ref: "#/components/schemas/LedgerSource"
+          $ref: "#/components/schemas/RewardSource"
         createdAt:
           $ref: "#/components/schemas/Instant"
       additionalProperties: false
@@ -433,7 +406,7 @@ components:
             type:
               type: string
               pattern: ^[A-Z][A-Z0-9_]*$
-              description: 지급, 차감 또는 조정 사유 유형
+              description: CREDIT은 RewardSource.type, DEBIT은 소비처 유형(D-B06)
             id:
               $ref: "#/components/schemas/Uuid7"
           additionalProperties: false
@@ -482,6 +455,36 @@ components:
             id:
               $ref: "#/components/schemas/Uuid7"
           additionalProperties: false
+      additionalProperties: false
+    LevelPolicy:
+      type: object
+      required:
+        - version
+        - maxLevel
+        - levels
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        maxLevel:
+          type: integer
+          minimum: 1
+        levels:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required:
+              - level
+              - requiredTotalExperience
+            properties:
+              level:
+                type: integer
+                minimum: 0
+              requiredTotalExperience:
+                type: integer
+                minimum: 0
+            additionalProperties: false
       additionalProperties: false
   parameters:
     PageNumber:
@@ -598,7 +601,7 @@ components:
           schema:
             $ref: "#/components/schemas/Problem"
     Conflict:
-      description: 잔액 부족 또는 잔액 범위 초과
+      description: 상태 충돌 또는 같은 Idempotency-Key 처리 중
       content:
         application/problem+json:
           schema:

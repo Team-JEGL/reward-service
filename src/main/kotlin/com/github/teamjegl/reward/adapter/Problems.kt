@@ -54,6 +54,7 @@ class Problems(
         when (code) {
             "VALIDATION_FAILED", "PAGINATION_CURSOR_INVALID" -> 400
             "IDEMPOTENCY_KEY_MISMATCH" -> 422
+            "REWARD_LEVEL_POLICY_UNCONFIGURED" -> 503
             else -> 409
         }
 

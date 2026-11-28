@@ -15,6 +15,7 @@ import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.URI
 import java.net.http.HttpClient
@@ -31,13 +32,13 @@ class RewardServiceTest
     @Autowired
     constructor(
         private val rewards: RewardService,
+        private val transactions: TransactionTemplate,
         @LocalServerPort private val port: Int,
     ) {
         @Test
-        fun `parallel retries create one ledger entry`() {
+        fun `committed retries create one ledger entry`() {
             val grant = mutation(Change.POINT_CREDIT, 10)
-            val results = concurrently { rewards.apply(grant) }
-            assertThat(results.distinct()).hasSize(1)
+            assertThat(rewards.apply(grant)).isEqualTo(rewards.apply(grant))
             assertThat(rewards.summary(grant.userId).pointBalance).isEqualTo(10)
             assertThat(rewards.page(grant.userId, Asset.POINT, null, 20).items).hasSize(1)
             assertThatThrownBy { rewards.apply(grant.copy(amount = 11)) }
@@ -73,32 +74,28 @@ class RewardServiceTest
             val debit = mutation(Change.POINT_DEBIT, 4)
             assertThatThrownBy { rewards.apply(debit) }.hasMessage("REWARD_POINT_INSUFFICIENT_BALANCE")
             assertThat(rewards.summary(debit.userId).pointBalance).isZero()
-            rewards.apply(mutation(Change.POINT_ADJUSTMENT, 5).copy(userId = debit.userId))
+            rewards.apply(mutation(Change.POINT_CREDIT, 5).copy(userId = debit.userId))
             assertThat(rewards.apply(debit).balanceAfter).isEqualTo(1)
         }
 
         @Test
-        fun `authenticated HTTP writes replay and stay isolated by asset and user`() {
-            val user = newId().toString()
-            val reader = MockIssuer.token(user, "reward:read", user = true)
-            val service = MockIssuer.token("test-client", "reward:credit reward.point:debit")
-            val admin = MockIssuer.token(newId().toString(), "reward:adjust", user = true)
-            val reason = """{"type":"TEST","id":"${newId()}"}"""
-            val credit = """{"userId":"$user","amount":10,"source":$reason}"""
-            val debit = """{"userId":"$user","amount":4,"reason":$reason}"""
-            val adjustment = """{"userId":"$user","asset":"EXPERIENCE","amount":-2,"reason":$reason}"""
+        fun `authenticated debit replays and leaves XP and other users untouched`() {
+            val user = newId()
+            rewards.apply(mutation(Change.XP_GRANT, 10).copy(userId = user))
+            rewards.apply(mutation(Change.POINT_CREDIT, 10).copy(userId = user))
+            val reader = MockIssuer.token(user.toString(), "reward:read", user = true)
+            val service = MockIssuer.token("test-client", "reward.point:debit")
+            val debit = debitBody(user.toString(), newId().toString())
             val key = newId().toString()
-            val first = call("/point-credits", service, credit, key)
+            val first = call("/point-debits", service, debit, key)
             assertThat(first.statusCode()).isEqualTo(201)
-            assertThat(call("/point-credits", service, credit, key).body()).isEqualTo(first.body())
-            val changedCredit = credit.replace("\"amount\":10", "\"amount\":11")
-            assertThat(call("/point-credits", service, changedCredit, key).statusCode()).isEqualTo(422)
-            assertThat(call("/experience-grants", service, credit).statusCode()).isEqualTo(201)
-            assertThat(call("/point-debits", service, debit).statusCode()).isEqualTo(201)
-            assertThat(call("/admin/reward-adjustments", admin, adjustment).statusCode()).isEqualTo(201)
-            assertThat(call("/rewards/me", reader).body()).contains("\"totalExperience\":8", "\"pointBalance\":6")
+            assertThat(first.body()).contains("\"amount\":4", "\"direction\":\"DEBIT\"")
+            assertThat(call("/point-debits", service, debit, key).body()).isEqualTo(first.body())
+            val changed = debit.replace("\"amount\":4", "\"amount\":5")
+            assertThat(call("/point-debits", service, changed, key).statusCode()).isEqualTo(422)
+            assertThat(call("/rewards/me", reader).body()).contains("\"totalExperience\":10", "\"pointBalance\":6")
             assertThat(call("/point-ledger-entries?limit=1", reader).body()).contains("\"hasNext\":true")
-            assertThat(call("/experience-ledger-entries", reader).body()).contains("\"totalExperienceAfter\":8")
+            assertThat(call("/experience-ledger-entries", reader).body()).contains("\"totalExperienceAfter\":10")
             val other = MockIssuer.token(newId().toString(), "reward:read", user = true)
             assertThat(call("/point-ledger-entries", other).body()).contains("\"items\":[]")
             val invalidCursor = call("/point-ledger-entries?cursor=invalid", reader)
@@ -110,6 +107,69 @@ class RewardServiceTest
         }
 
         @Test
+        fun `in progress debit key returns conflict before replay after commit`() {
+            val debit = mutation(Change.POINT_DEBIT, 4)
+            rewards.apply(mutation(Change.POINT_CREDIT, 10).copy(userId = debit.userId))
+            val service = MockIssuer.token("test-client", "reward.point:debit")
+            val body = debitBody(debit.userId.toString(), debit.source.id.toString())
+            val key = debit.key.toString()
+            val locked = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            Executors.newSingleThreadExecutor().use { worker ->
+                val first =
+                    worker.submit {
+                        transactions.executeWithoutResult {
+                            rewards.apply(debit)
+                            locked.countDown()
+                            check(release.await(15, TimeUnit.SECONDS))
+                        }
+                    }
+                try {
+                    check(locked.await(5, TimeUnit.SECONDS))
+                    val conflict = call("/point-debits", service, body, key)
+                    assertThat(conflict.statusCode()).isEqualTo(409)
+                    assertThat(conflict.body()).contains("IDEMPOTENCY_REQUEST_IN_PROGRESS")
+                } finally {
+                    release.countDown()
+                }
+                first.get(5, TimeUnit.SECONDS)
+            }
+            assertThat(call("/point-debits", service, body, key).statusCode()).isEqualTo(201)
+            assertThat(rewards.summary(debit.userId).pointBalance).isEqualTo(6)
+            assertThat(rewards.page(debit.userId, Asset.POINT, null, 20).items).hasSize(2)
+        }
+
+        @Test
+        fun `nonpositive amounts and overflow cannot change accounts or ledger`() {
+            val grant = mutation(Change.XP_GRANT, Long.MAX_VALUE)
+            rewards.apply(grant)
+            for (change in Change.entries) {
+                assertThatThrownBy { mutation(change, -1) }.hasMessage("VALIDATION_FAILED")
+                assertThatThrownBy { mutation(change, 0) }.hasMessage("VALIDATION_FAILED")
+            }
+            val overflow = mutation(Change.XP_GRANT, 1).copy(userId = grant.userId)
+            assertThatThrownBy { rewards.apply(overflow) }.hasMessage("REWARD_BALANCE_OVERFLOW")
+            assertThat(rewards.summary(grant.userId).totalExperience).isEqualTo(Long.MAX_VALUE)
+            assertThat(rewards.page(grant.userId, Asset.EXPERIENCE, null, 20).items).hasSize(1)
+        }
+
+        @Test
+        fun `removed writes are denied and public level policy reports unconfigured`() {
+            val token = MockIssuer.token("test-client", "reward.point:debit")
+            for (path in listOf("/experience-grants", "/point-credits", "/admin/reward-adjustments")) {
+                assertThat(call(path, token, "{}").statusCode()).isEqualTo(403)
+            }
+            val policy = call("/level-policy", null)
+            assertThat(policy.statusCode()).isEqualTo(503)
+            assertThat(policy.body()).contains("REWARD_LEVEL_POLICY_UNCONFIGURED")
+            val reader = MockIssuer.token(newId().toString(), "reward:read", user = true)
+            val summary = call("/rewards/me", reader)
+            assertThat(summary.statusCode()).isEqualTo(200)
+            assertThat(summary.body()).doesNotContain("\"level\"", "\"levelPolicyVersion\"")
+            assertThat(summary.body()).doesNotContain("nextLevelRequiredTotalExperience")
+        }
+
+        @Test
         fun `JWT validation and authorization reject invalid credentials and permissions`() {
             val user = newId().toString()
             val now = Instant.now().epochSecond
@@ -117,7 +177,7 @@ class RewardServiceTest
                 listOf(
                     mapOf("iss" to "https://other.invalid"),
                     mapOf("aud" to listOf("other")),
-                    mapOf("aud" to "reward-service"),
+                    mapOf("aud" to "other"),
                     mapOf("exp" to now - 100),
                     mapOf("iat" to now + 100),
                     mapOf("nbf" to now + 100),
@@ -126,6 +186,10 @@ class RewardServiceTest
                 val response = call("/rewards/me", MockIssuer.token(user, "reward:read", true, claims))
                 assertThat(response.statusCode()).isEqualTo(401)
             }
+            val singleAudience = MockIssuer.token(user, "reward:read", true, mapOf("aud" to "reward-service"))
+            assertThat(call("/rewards/me", singleAudience).statusCode()).isEqualTo(200)
+            val listedAudience = MockIssuer.token(user, "reward:read", true)
+            assertThat(call("/rewards/me", listedAudience).statusCode()).isEqualTo(200)
             val unknownKey = MockIssuer.token(user, "reward:read", true, kid = "unknown")
             assertThat(call("/rewards/me", unknownKey).statusCode()).isEqualTo(401)
             assertThat(call("/rewards/me", null).body()).contains("AUTH_UNAUTHENTICATED")
@@ -134,9 +198,23 @@ class RewardServiceTest
             assertThat(call("/rewards/me", MockIssuer.token("test-client", "reward:read")).statusCode()).isEqualTo(403)
             val unauthorized = MockIssuer.token("unknown-client", "reward.point:debit")
             assertThat(call("/point-debits", unauthorized, "{}").statusCode()).isEqualTo(403)
-            val noMfa = MockIssuer.token(user, "reward:adjust", true, mapOf("amr" to listOf("pwd")))
-            assertThat(call("/admin/reward-adjustments", noMfa, "{}").statusCode()).isEqualTo(403)
         }
+
+        @Test
+        fun `debit requires matching service identity and registered scope`() {
+            val user = MockIssuer.token(newId().toString(), "reward.point:debit", user = true)
+            val wrongClient = mapOf("client_id" to "other")
+            val mismatched = MockIssuer.token("test-client", "reward.point:debit", overrides = wrongClient)
+            val missingScope = MockIssuer.token("test-client", "reward:read")
+            assertThat(call("/point-debits", user, "{}").statusCode()).isEqualTo(403)
+            assertThat(call("/point-debits", mismatched, "{}").statusCode()).isEqualTo(403)
+            assertThat(call("/point-debits", missingScope, "{}").body()).contains("AUTH_INSUFFICIENT_SCOPE")
+        }
+
+        private fun debitBody(
+            userId: String,
+            sourceId: String,
+        ) = """{"userId":"$userId","amount":4,"reason":{"type":"TEST","id":"$sourceId"}}"""
 
         private fun call(
             path: String,
@@ -187,9 +265,7 @@ class RewardServiceTest
                 registry.add("spring.datasource.password", postgres::getPassword)
                 registry.add("reward.security.issuer", MockIssuer::issuer)
                 registry.add("reward.security.jwk-set-uri", MockIssuer::jwks)
-                registry.add("reward.security.credit-clients") { "test-client" }
                 registry.add("reward.security.debit-clients") { "test-client" }
-                registry.add("reward.security.adjustment-roles") { "TEST_OPERATOR" }
             }
         }
     }

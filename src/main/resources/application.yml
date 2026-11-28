@@ -13,6 +13,4 @@ reward:
   security:
     issuer: ${REWARD_JWT_ISSUER}
     jwk-set-uri: ${REWARD_JWT_JWK_SET_URI:}
-    credit-clients: ${REWARD_CREDIT_CLIENTS:}
     debit-clients: ${REWARD_DEBIT_CLIENTS:}
-    adjustment-roles: ${REWARD_ADJUSTMENT_ROLES:}

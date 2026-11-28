@@ -8,13 +8,10 @@ enum class Asset { EXPERIENCE, POINT }
 
 enum class Change(
     val asset: Asset,
-    val signed: Boolean = false,
 ) {
     XP_GRANT(Asset.EXPERIENCE),
     POINT_CREDIT(Asset.POINT),
     POINT_DEBIT(Asset.POINT),
-    XP_ADJUSTMENT(Asset.EXPERIENCE, true),
-    POINT_ADJUSTMENT(Asset.POINT, true),
 }
 
 data class Source(
@@ -31,7 +28,7 @@ data class Mutation(
     val source: Source,
 ) {
     init {
-        valid(amount > 0 || (change.signed && amount < 0))
+        valid(amount > 0)
         valid(source.type.matches(Regex("[A-Z][A-Z0-9_]{0,63}")))
     }
 

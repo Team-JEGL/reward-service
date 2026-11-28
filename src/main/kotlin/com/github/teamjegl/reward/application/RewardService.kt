@@ -28,14 +28,7 @@ class RewardService(
         }
         val balance = store.lockAccount(mutation.userId, mutation.change.asset)
         val updated = add(balance, mutation.delta)
-        if (updated < 0) {
-            val code =
-                when (mutation.change.asset) {
-                    Asset.EXPERIENCE -> "REWARD_EXPERIENCE_INSUFFICIENT_BALANCE"
-                    Asset.POINT -> "REWARD_POINT_INSUFFICIENT_BALANCE"
-                }
-            throw RewardFailure(code)
-        }
+        if (updated < 0) throw RewardFailure("REWARD_POINT_INSUFFICIENT_BALANCE")
         return LedgerEntry(newId(), mutation, updated, Instant.now().truncatedTo(ChronoUnit.MILLIS)).also(store::save)
     }
 
