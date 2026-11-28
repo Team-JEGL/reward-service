@@ -1,0 +1,18 @@
+spring:
+  application:
+    name: reward-service
+  jackson:
+    deserialization:
+      fail-on-null-for-primitives: true
+      fail-on-unknown-properties: true
+      accept-float-as-int: false
+  mvc:
+    problemdetails:
+      enabled: true
+reward:
+  security:
+    issuer: ${REWARD_JWT_ISSUER}
+    jwk-set-uri: ${REWARD_JWT_JWK_SET_URI:}
+    credit-clients: ${REWARD_CREDIT_CLIENTS:}
+    debit-clients: ${REWARD_DEBIT_CLIENTS:}
+    adjustment-roles: ${REWARD_ADJUSTMENT_ROLES:}
