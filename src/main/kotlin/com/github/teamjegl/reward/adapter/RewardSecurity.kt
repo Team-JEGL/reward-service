@@ -15,6 +15,8 @@ import org.springframework.security.oauth2.core.OAuth2Error
 import org.springframework.security.oauth2.core.OAuth2TokenValidatorResult
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm
 import org.springframework.security.oauth2.jwt.Jwt
+import org.springframework.security.oauth2.jwt.JwtIssuerValidator
+import org.springframework.security.oauth2.jwt.JwtTypeValidator
 import org.springframework.security.oauth2.jwt.JwtValidators
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken
@@ -45,7 +47,8 @@ class RewardSecurity(
                 NimbusJwtDecoder.withJwkSetUri(settings.jwkSetUri)
             }
         val decoder = builder.jwsAlgorithm(SignatureAlgorithm.RS256).build()
-        val standard = JwtValidators.createDefaultWithIssuer(settings.issuer)
+        val tokenType = JwtTypeValidator("at+jwt", "application/at+jwt", "JWT").apply { setAllowEmpty(true) }
+        val standard = JwtValidators.createDefaultWithValidators(JwtIssuerValidator(settings.issuer), tokenType)
         decoder.setJwtValidator { jwt ->
             val result = standard.validate(jwt)
             if (result.hasErrors()) result else validateClaims(jwt)
@@ -86,7 +89,10 @@ class RewardSecurity(
                         if (scope == null) {
                             "AUTH_FORBIDDEN"
                         } else {
-                            response.setHeader("WWW-Authenticate", "Bearer error=\"insufficient_scope\", scope=\"$scope\"")
+                            response.setHeader(
+                                "WWW-Authenticate",
+                                "Bearer error=\"insufficient_scope\", scope=\"$scope\"",
+                            )
                             "AUTH_INSUFFICIENT_SCOPE"
                         }
                     problems.write(request, response, 403, code)
@@ -118,16 +124,13 @@ class RewardSecurity(
 
     private fun validateClaims(jwt: Jwt): OAuth2TokenValidatorResult {
         val raw = SignedJWT.parse(jwt.tokenValue).payload.toJSONObject()
-        val issued = jwt.issuedAt
-        val expires = jwt.expiresAt
         val audience = raw["aud"]
         val audienceArrayRequired = jwt.subject != jwt.getClaimAsString("client_id")
         val valid =
             jwt.headers["kid"] is String && (jwt.headers["kid"] as String).isNotBlank() &&
                 jwt.audience.orEmpty().contains("reward-service") &&
                 (!audienceArrayRequired || audience is List<*>) &&
-                issued != null && expires != null && issued <= Instant.now().plusSeconds(60) && expires > issued &&
-                expires <= issued.plusSeconds(900) &&
+                validLifetime(jwt) &&
                 raw.nonemptyString("sub", 255) && raw.nonemptyString("client_id", 255) &&
                 raw.nonemptyString("jti", 255) && raw["scope"] is String
         return if (valid) {
@@ -135,6 +138,12 @@ class RewardSecurity(
         } else {
             OAuth2TokenValidatorResult.failure(OAuth2Error("invalid_token"))
         }
+    }
+
+    private fun validLifetime(jwt: Jwt): Boolean {
+        val issued = jwt.issuedAt ?: return false
+        val expires = jwt.expiresAt ?: return false
+        return issued <= Instant.now().plusSeconds(60) && expires > issued && expires <= issued.plusSeconds(900)
     }
 
     private fun Map<String, Any?>.nonemptyString(name: String, max: Int) =

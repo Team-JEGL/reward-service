@@ -89,7 +89,7 @@ class RewardServiceTest @Autowired constructor(
         val first = call("/point-credits", service, credit, key)
         assertThat(first.statusCode()).isEqualTo(201)
         assertThat(call("/point-credits", service, credit, key).body()).isEqualTo(first.body())
-        assertThat(call("/point-credits", service, credit.replace("10", "11"), key).statusCode()).isEqualTo(422)
+        assertThat(call("/point-credits", service, credit.replace("\"amount\":10", "\"amount\":11"), key).statusCode()).isEqualTo(422)
         assertThat(call("/experience-grants", service, credit).statusCode()).isEqualTo(201)
         assertThat(call("/point-debits", service, debit).statusCode()).isEqualTo(201)
         assertThat(call("/admin/reward-adjustments", admin, adjustment).statusCode()).isEqualTo(201)
@@ -100,7 +100,8 @@ class RewardServiceTest @Autowired constructor(
         assertThat(call("/point-ledger-entries", other).body()).contains("\"items\":[]")
         assertThat(call("/point-ledger-entries?cursor=invalid", reader).body()).contains("PAGINATION_CURSOR_INVALID")
         assertThat(call("/point-ledger-entries?limit=0", reader).statusCode()).isEqualTo(400)
-        assertThat(call("/point-debits", service, debit.replace("\"amount\":4", "\"amount\":40")).statusCode()).isEqualTo(409)
+        val excessiveDebit = debit.replace("\"amount\":4", "\"amount\":40")
+        assertThat(call("/point-debits", service, excessiveDebit).statusCode()).isEqualTo(409)
         assertThat(call("/point-debits", service, "{}", key).statusCode()).isEqualTo(400)
     }
 
@@ -124,7 +125,8 @@ class RewardServiceTest @Autowired constructor(
         val unknownKey = MockIssuer.token(user, "reward:read", true, kid = "unknown")
         assertThat(call("/rewards/me", unknownKey).statusCode()).isEqualTo(401)
         assertThat(call("/rewards/me", null).body()).contains("AUTH_UNAUTHENTICATED")
-        assertThat(call("/rewards/me", MockIssuer.token(user, "other", true)).body()).contains("AUTH_INSUFFICIENT_SCOPE")
+        val missingScope = MockIssuer.token(user, "other", true)
+        assertThat(call("/rewards/me", missingScope).body()).contains("AUTH_INSUFFICIENT_SCOPE")
         assertThat(call("/rewards/me", MockIssuer.token("test-client", "reward:read")).statusCode()).isEqualTo(403)
         val unauthorized = MockIssuer.token("unknown-client", "reward.point:debit")
         assertThat(call("/point-debits", unauthorized, "{}").statusCode()).isEqualTo(403)

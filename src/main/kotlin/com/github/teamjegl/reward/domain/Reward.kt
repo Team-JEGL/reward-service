@@ -65,7 +65,7 @@ fun valid(condition: Boolean) {
 
 private val uuid7 = Regex("[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 
-fun isUuid7(value: String) = uuid7.matches(value)
+fun isUuid7(value: String?) = value != null && uuid7.matches(value)
 
 fun parseId(value: String): UUID {
     valid(isUuid7(value))

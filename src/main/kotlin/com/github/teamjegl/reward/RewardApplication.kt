@@ -1,11 +1,12 @@
 package com.github.teamjegl.reward
 
 import org.springframework.boot.autoconfigure.SpringBootApplication
-import org.springframework.boot.runApplication
+import org.springframework.boot.SpringApplication
 
 @SpringBootApplication
 class RewardApplication
 
+@Suppress("SpreadOperator")
 fun main(args: Array<String>) {
-    runApplication<RewardApplication>(*args)
+    SpringApplication(RewardApplication::class.java).run(*args)
 }

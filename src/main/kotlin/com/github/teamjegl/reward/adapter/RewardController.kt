@@ -23,7 +23,7 @@ class RewardController(
     private val rewards: RewardService,
 ) {
     @GetMapping("/api/v1/rewards/me")
-    fun summary(@AuthenticationPrincipal jwt: Jwt) = rewards.summary(parseId(jwt.subject))
+    fun summary(@AuthenticationPrincipal jwt: Jwt) = rewards.summary(parseId(checkNotNull(jwt.subject)))
 
     @GetMapping("/api/v1/experience-ledger-entries")
     fun experience(
@@ -78,7 +78,7 @@ class RewardController(
         rewards.apply(
             Mutation(
                 parseId(key),
-                jwt.subject,
+                checkNotNull(jwt.subject),
                 parseId(userId),
                 change,
                 amount,
@@ -87,8 +87,12 @@ class RewardController(
         ).response()
 
     private fun page(jwt: Jwt, asset: Asset, cursor: String?, limit: Int): Map<String, Any?> {
-        val page = rewards.page(parseId(jwt.subject), asset, cursor, limit)
-        return mapOf("items" to page.items.map { it.response() }, "nextCursor" to page.nextCursor, "hasNext" to page.hasNext)
+        val page = rewards.page(parseId(checkNotNull(jwt.subject)), asset, cursor, limit)
+        return mapOf(
+            "items" to page.items.map { it.response() },
+            "nextCursor" to page.nextCursor,
+            "hasNext" to page.hasNext,
+        )
     }
 
     private fun LedgerEntry.response(): Map<String, Any> =

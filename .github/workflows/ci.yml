@@ -27,7 +27,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - name: Collect formatter patch for next revision
+        shell: bash
+        run: |
+          ./gradlew --no-daemon ktlintFormat || format_status=$?
+          echo KTLINT_PATCH_BEGIN
+          git diff --binary -- src | base64 -w 100
+          echo KTLINT_PATCH_END
+          exit "${format_status:-0}"
       - name: Build and verify
+        if: always()
         run: ./gradlew --no-daemon --continue build
 
   secrets:
