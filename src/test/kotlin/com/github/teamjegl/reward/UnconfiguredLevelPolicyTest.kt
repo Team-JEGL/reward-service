@@ -1,0 +1,83 @@
+package com.github.teamjegl.reward
+
+import com.github.teamjegl.reward.domain.newId
+import org.assertj.core.api.Assertions.assertThat
+import org.assertj.core.api.Assertions.assertThatThrownBy
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.builder.SpringApplicationBuilder
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.http.HttpStatus
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.time.Duration
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class UnconfiguredLevelPolicyTest
+    @Autowired
+    constructor(
+        @LocalServerPort
+        private val port: Int,
+    ) {
+        @Test
+        fun `default HTTP summary and policy error match OpenAPI schemas`() {
+            val token = MockIssuer.token(newId().toString(), "reward:read", user = true)
+            val summary = get("/rewards/me", token)
+            assertThat(summary.statusCode()).isEqualTo(200)
+            assertThat(OpenApiContract.violations("RewardSummary", summary.body())).isEmpty()
+            assertThat(OpenApiContract.violations("RewardSummaryLevelPolicyUnconfigured", summary.body())).isEmpty()
+            assertThat(OpenApiContract.violations("RewardSummaryWithLevel", summary.body())).isNotEmpty()
+
+            val policy = get("/level-policy")
+            assertThat(policy.statusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE.value())
+            assertThat(policy.body()).contains("REWARD_LEVEL_POLICY_UNCONFIGURED")
+            assertThat(OpenApiContract.violations("Problem", policy.body())).isEmpty()
+        }
+
+        @Test
+        fun `partial bound policy fails application startup`() {
+            assertThatThrownBy { startApplication("reward.level-policy.version=1") }
+                .hasRootCauseMessage("Level policy needs at least one level")
+            assertThatThrownBy {
+                startApplication(
+                    "reward.level-policy.levels[0].level=1",
+                    "reward.level-policy.levels[0].required-total-experience=0",
+                )
+            }.hasRootCauseMessage("reward.level-policy.version is required")
+        }
+
+        @Suppress("SpreadOperator")
+        private fun startApplication(vararg settings: String) {
+            val properties = mutableMapOf<String, Any>("server.port" to 0)
+            TestDatabase.register { key, value -> properties[key] = checkNotNull(value.get()) }
+            val args = settings.map { "--$it" }.toTypedArray()
+            SpringApplicationBuilder(RewardApplication::class.java).properties(properties).run(*args).close()
+        }
+
+        private fun get(
+            path: String,
+            token: String? = null,
+        ): HttpResponse<String> {
+            val request =
+                HttpRequest
+                    .newBuilder(URI.create("http://127.0.0.1:$port/api/v1$path"))
+                    .timeout(Duration.ofSeconds(10))
+            if (token != null) request.header("Authorization", "Bearer $token")
+            return client.send(request.build(), HttpResponse.BodyHandlers.ofString())
+        }
+
+        companion object {
+            private val client = HttpClient.newHttpClient()
+
+            @JvmStatic
+            @DynamicPropertySource
+            fun properties(registry: DynamicPropertyRegistry) {
+                TestDatabase.register(registry)
+            }
+        }
+    }

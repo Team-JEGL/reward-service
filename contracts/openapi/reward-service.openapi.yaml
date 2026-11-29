@@ -1,0 +1,673 @@
+# reward-service OpenAPI 3.1 계약 초안 (v0.1.0-draft).
+# components 중 platform-common/openapi/common-components.yaml (v0.1.0-draft) 과 같은 이름의 항목은 공통 원본의 복사본이다.
+# 직접 수정하지 말고 platform-common 원본을 고친 뒤 이 파일로 복사해 동기화한다.
+# 일치 검사(validate-contracts.mjs)는 platform-common 계약 트리에서 실행하며 이 저장소 CI에는 아직 없다.
+# 계약 초안과의 차이(D-B05 대기): level-policy 503, RewardSummary 를 정책 설정/미설정 두 형태의 oneOf 로 분리.
+openapi: 3.1.0
+info:
+  title: reward-service API
+  version: 0.1.0-draft
+  description: |
+    XP·레벨·게임 재화(포인트)와 원장(초안). XP와 재화는 독립(ADR 030), 현재 값과 원장은 같은 트랜잭션(ADR 032).
+    지급은 주로 `challenge.participation.completed.v1` 소비로 일어나며 동기 지급 API는 두지 않는다.
+    **지급량·레벨 표·최대 레벨·재화 명칭·소비처·정정 정책은 미확정**(D-B01~B06, B11)이므로 스키마 구조만 정의하고 값은 정하지 않는다.
+    관리자 지급·정정 API는 정정 정책(D-B11)과 권한 매트릭스(D-B16) 확정 후 추가.
+jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
+servers:
+  - url: https://api.platform.invalid
+    description: 자리표시자. 외부 호출은 web-bff 경유
+security:
+  - platformOidc: []
+paths:
+  /api/v1/rewards/me:
+    get:
+      operationId: getMyRewardSummary
+      summary: 내 XP·레벨·재화 요약
+      security:
+        - platformOidc:
+            - reward:read
+      responses:
+        "200":
+          description: |
+            요약. 지급 이력이 없는 사용자도 초기값으로 응답(404 아님).
+            레벨 정책이 설정되면 RewardSummaryWithLevel, 설정되지 않은 동안(D-B05 대기)은
+            RewardSummaryLevelPolicyUnconfigured 형태로 응답한다.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RewardSummary"
+              examples:
+                fixture:
+                  summary: 테스트 픽스처 값 — 정책 아님
+                  value:
+                    userId: 01a22161-fe80-7000-8000-00000000a001
+                    totalExperience: 110
+                    level: 2
+                    levelPolicyVersion: 1
+                    nextLevelRequiredTotalExperience: 300
+                    pointBalance: 30
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/experience-ledger-entries:
+    get:
+      operationId: listMyExperienceLedger
+      summary: 내 XP 원장 (최신순)
+      security:
+        - platformOidc:
+            - reward:read
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 원장
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExperienceLedgerPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/point-ledger-entries:
+    get:
+      operationId: listMyPointLedger
+      summary: 내 재화 원장 (최신순)
+      security:
+        - platformOidc:
+            - reward:read
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 원장
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PointLedgerPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/point-debits:
+    post:
+      operationId: debitPoints
+      summary: (서비스 전용) 재화 차감
+      description: |
+        소비처 미확정(D-B06)으로 현재 허용 클라이언트가 없다. 계약만 예약한다.
+        잔액 부족은 409 REWARD_POINT_INSUFFICIENT_BALANCE. 동시 차감은 원자적 조건부 갱신으로 음수 잔액을 막는다.
+        차감은 XP·레벨에 영향을 주지 않는다.
+      x-pending-decision:
+        - D-B06
+      security:
+        - platformOidc:
+            - reward.point:debit
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PointDebitRequest"
+      responses:
+        "201":
+          description: 차감 원장 항목
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PointLedgerEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: REWARD_POINT_INSUFFICIENT_BALANCE, IDEMPOTENCY_REQUEST_IN_PROGRESS
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          $ref: "#/components/responses/UnprocessableContent"
+  /api/v1/level-policy:
+    get:
+      operationId: getCurrentLevelPolicy
+      summary: 현재 레벨 표 (비로그인 허용)
+      description: 레벨별 필요 누적 XP와 최대 레벨. 값은 D-B05 확정 후 관리자 데이터로 입력된다.
+      x-pending-decision:
+        - D-B05
+      security:
+        - {}
+        - platformOidc: []
+      responses:
+        "200":
+          description: 레벨 표
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LevelPolicy"
+        "503":
+          description: |
+            레벨 정책 미설정 (REWARD_LEVEL_POLICY_UNCONFIGURED). 계약 초안에 없는 응답·오류 코드이며
+            platform-common ERROR_CODES 등록이 필요하다.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+components:
+  securitySchemes:
+    platformOidc:
+      type: openIdConnect
+      description: |
+        Bearer JWT(RS256). issuer·JWKS는 Discovery 문서로 확인한다. 아래 URL의 호스트는 자리표시자(도메인 미확정).
+        사용자 토큰과 서비스(client_credentials) 토큰 모두 이 스킴을 쓰며 요구 scope로 구분한다. AUTH_INTERFACE.md.
+      openIdConnectUrl: https://auth.platform.invalid/.well-known/openid-configuration
+  schemas:
+    Uuid7:
+      type: string
+      format: uuid
+      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+      description: 애플리케이션 생성 UUID v7, 소문자 정규형 (RFC 9562)
+    Instant:
+      type: string
+      format: date-time
+      pattern: Z$
+      description: ISO 8601 UTC 시각
+    Problem:
+      type: object
+      description: RFC 9457 Problem Details + 확장(code, traceId, errors). platform-common/schemas/problem-details.schema.json 과 동일 규칙
+      required:
+        - type
+        - title
+        - status
+        - instance
+        - code
+        - traceId
+      properties:
+        type:
+          type: string
+          pattern: ^urn:team-jegl:problem:[a-z0-9]+(-[a-z0-9]+)+$
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+          maxLength: 2000
+        instance:
+          type: string
+          pattern: ^/[^?#\s]*$
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$
+        traceId:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+        errors:
+          type: array
+          minItems: 1
+          items:
+            $ref: "#/components/schemas/FieldError"
+    FieldError:
+      type: object
+      required:
+        - pointer
+        - code
+      properties:
+        pointer:
+          type: string
+          description: RFC 6901 JSON Pointer(본문) 또는 '#/query/<name>', '#/header/<name>'
+          pattern: ^(#/(query|header)/[A-Za-z0-9_-]+|(/[^/]*)*)$
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$
+        detail:
+          type: string
+          maxLength: 500
+      additionalProperties: false
+    OffsetPageMetadata:
+      type: object
+      required:
+        - number
+        - size
+        - totalElements
+        - totalPages
+      properties:
+        number:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalElements:
+          type: integer
+          minimum: 0
+        totalPages:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    RewardSpec:
+      description: 챌린지·레벨 등에 설정되는 선택적 보상 1건. 수량은 관리자 설정 데이터이며 계약이 정하지 않는다.
+      oneOf:
+        - type: object
+          required:
+            - kind
+            - amount
+          properties:
+            kind:
+              const: EXPERIENCE
+            amount:
+              type: integer
+              minimum: 1
+          additionalProperties: false
+        - type: object
+          required:
+            - kind
+            - amount
+          properties:
+            kind:
+              const: POINT
+            amount:
+              type: integer
+              minimum: 1
+          additionalProperties: false
+        - type: object
+          required:
+            - kind
+            - badgeId
+          properties:
+            kind:
+              const: BADGE
+            badgeId:
+              $ref: "#/components/schemas/Uuid7"
+          additionalProperties: false
+    RewardSource:
+      type: object
+      required:
+        - type
+        - id
+      properties:
+        type:
+          enum:
+            - CHALLENGE_COMPLETION
+            - ADMIN_GRANT
+        id:
+          $ref: "#/components/schemas/Uuid7"
+      additionalProperties: false
+    RewardSummary:
+      description: |
+        레벨 정책 설정 여부에 따른 두 형태 중 정확히 하나. 계약 초안은 RewardSummaryWithLevel 형태만 정의한다(초안과의 차이, D-B05 대기).
+      oneOf:
+        - $ref: "#/components/schemas/RewardSummaryWithLevel"
+        - $ref: "#/components/schemas/RewardSummaryLevelPolicyUnconfigured"
+    RewardSummaryLevelPolicyUnconfigured:
+      description: 레벨 정책이 설정되지 않은 동안의 요약. 레벨 필드 3개가 없다.
+      type: object
+      required:
+        - userId
+        - totalExperience
+        - pointBalance
+      properties:
+        userId:
+          $ref: "#/components/schemas/Uuid7"
+        totalExperience:
+          type: integer
+          minimum: 0
+        pointBalance:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    RewardSummaryWithLevel:
+      description: 레벨 정책이 설정된 경우의 요약. 계약 초안의 RewardSummary 와 같다.
+      type: object
+      required:
+        - userId
+        - totalExperience
+        - level
+        - levelPolicyVersion
+        - nextLevelRequiredTotalExperience
+        - pointBalance
+      properties:
+        userId:
+          $ref: "#/components/schemas/Uuid7"
+        totalExperience:
+          type: integer
+          minimum: 0
+        level:
+          type: integer
+          minimum: 0
+        levelPolicyVersion:
+          type: integer
+          minimum: 1
+        nextLevelRequiredTotalExperience:
+          description: 최대 레벨이면 null
+          type:
+            - integer
+            - "null"
+          minimum: 1
+        pointBalance:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    ExperienceLedgerEntry:
+      type: object
+      required:
+        - ledgerEntryId
+        - amount
+        - totalExperienceAfter
+        - source
+        - createdAt
+      properties:
+        ledgerEntryId:
+          $ref: "#/components/schemas/Uuid7"
+        amount:
+          type: integer
+          minimum: 1
+          description: 정정(음수) 항목은 D-B11 확정 후 추가
+        totalExperienceAfter:
+          type: integer
+          minimum: 1
+        source:
+          $ref: "#/components/schemas/RewardSource"
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+      additionalProperties: false
+    ExperienceLedgerPage:
+      type: object
+      required:
+        - items
+        - nextCursor
+        - hasNext
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExperienceLedgerEntry"
+        nextCursor:
+          type:
+            - string
+            - "null"
+        hasNext:
+          type: boolean
+      additionalProperties: false
+    PointLedgerEntry:
+      type: object
+      required:
+        - ledgerEntryId
+        - direction
+        - amount
+        - balanceAfter
+        - source
+        - createdAt
+      properties:
+        ledgerEntryId:
+          $ref: "#/components/schemas/Uuid7"
+        direction:
+          enum:
+            - CREDIT
+            - DEBIT
+        amount:
+          type: integer
+          minimum: 1
+        balanceAfter:
+          type: integer
+          minimum: 0
+        source:
+          type: object
+          required:
+            - type
+            - id
+          properties:
+            type:
+              type: string
+              pattern: ^[A-Z][A-Z0-9_]*$
+              description: CREDIT은 RewardSource.type, DEBIT은 소비처 유형(D-B06)
+            id:
+              $ref: "#/components/schemas/Uuid7"
+          additionalProperties: false
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+      additionalProperties: false
+    PointLedgerPage:
+      type: object
+      required:
+        - items
+        - nextCursor
+        - hasNext
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PointLedgerEntry"
+        nextCursor:
+          type:
+            - string
+            - "null"
+        hasNext:
+          type: boolean
+      additionalProperties: false
+    PointDebitRequest:
+      type: object
+      required:
+        - userId
+        - amount
+        - reason
+      properties:
+        userId:
+          $ref: "#/components/schemas/Uuid7"
+        amount:
+          type: integer
+          minimum: 1
+        reason:
+          type: object
+          required:
+            - type
+            - id
+          properties:
+            type:
+              type: string
+              pattern: ^[A-Z][A-Z0-9_]*$
+            id:
+              $ref: "#/components/schemas/Uuid7"
+          additionalProperties: false
+      additionalProperties: false
+    LevelPolicy:
+      type: object
+      required:
+        - version
+        - maxLevel
+        - levels
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        maxLevel:
+          type: integer
+          minimum: 1
+        levels:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required:
+              - level
+              - requiredTotalExperience
+            properties:
+              level:
+                type: integer
+                minimum: 0
+              requiredTotalExperience:
+                type: integer
+                minimum: 0
+            additionalProperties: false
+      additionalProperties: false
+  parameters:
+    PageNumber:
+      name: page
+      in: query
+      description: 0부터 시작하는 페이지 번호
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    PageSize:
+      name: size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Sort:
+      name: sort
+      in: query
+      description: <field>,<asc|desc>. 허용 필드는 엔드포인트별
+      schema:
+        type: string
+        pattern: ^[a-zA-Z]+,(asc|desc)$
+    Cursor:
+      name: cursor
+      in: query
+      description: 이전 응답의 nextCursor (불투명 값)
+      schema:
+        type: string
+        maxLength: 512
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 클라이언트 생성 UUID v7. 같은 키 재요청은 최초 결과를 재현한다
+      schema:
+        $ref: "#/components/schemas/Uuid7"
+    AcceptLanguage:
+      name: Accept-Language
+      in: header
+      schema:
+        type: string
+        default: ko-KR
+  headers:
+    WwwAuthenticate:
+      description: 'RFC 6750. 예: Bearer error="invalid_token"'
+      schema:
+        type: string
+    RetryAfter:
+      description: 재시도까지 대기 초
+      schema:
+        type: integer
+        minimum: 0
+  responses:
+    BadRequest:
+      description: 입력 검증 실패 (VALIDATION_FAILED, PAGINATION_CURSOR_INVALID 등)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          examples:
+            validationFailed:
+              value:
+                type: urn:team-jegl:problem:validation-failed
+                title: Validation failed
+                status: 400
+                instance: /api/v1/resources
+                code: VALIDATION_FAILED
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+                errors:
+                  - pointer: /name
+                    code: REQUIRED
+    Unauthorized:
+      description: 토큰 없음 또는 검증 실패 (AUTH_UNAUTHENTICATED)
+      headers:
+        WWW-Authenticate:
+          $ref: "#/components/headers/WwwAuthenticate"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+          examples:
+            invalidToken:
+              value:
+                type: urn:team-jegl:problem:auth-unauthenticated
+                title: Unauthenticated
+                status: 401
+                instance: /api/v1/resources
+                code: AUTH_UNAUTHENTICATED
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+    Forbidden:
+      description: scope 부족(AUTH_INSUFFICIENT_SCOPE), 권한 없음(AUTH_FORBIDDEN), MFA 필요(AUTH_MFA_REQUIRED)
+      headers:
+        WWW-Authenticate:
+          $ref: "#/components/headers/WwwAuthenticate"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: 리소스 없음
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Conflict:
+      description: 상태 충돌 또는 같은 Idempotency-Key 처리 중
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    PreconditionFailed:
+      description: If-Match 불일치
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    UnprocessableContent:
+      description: 같은 Idempotency-Key에 다른 요청 (IDEMPOTENCY_KEY_MISMATCH)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    TooManyRequests:
+      description: 요청 제한 (RATE_LIMITED)
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    InternalServerError:
+      description: 내부 오류 (INTERNAL_ERROR)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    ServiceUnavailable:
+      description: 하위 의존 장애 (DEPENDENCY_UNAVAILABLE)
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
