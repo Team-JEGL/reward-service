@@ -13,10 +13,11 @@ import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.dao.DataAccessException
+import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.support.TransactionTemplate
-import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -32,6 +33,7 @@ class RewardServiceTest
     @Autowired
     constructor(
         private val rewards: RewardService,
+        private val db: JdbcClient,
         private val transactions: TransactionTemplate,
         @LocalServerPort private val port: Int,
     ) {
@@ -181,6 +183,53 @@ class RewardServiceTest
             assertThat(summaryOf(fresh.toString())).contains("\"level\":3", "\"nextLevelRequiredTotalExperience\":null")
         }
 
+        @Test
+        fun `configured HTTP summary matches the level schema only`() {
+            val summary = summaryOf(newId().toString())
+            assertThat(OpenApiContract.violations("RewardSummary", summary)).isEmpty()
+            assertThat(OpenApiContract.violations("RewardSummaryWithLevel", summary)).isEmpty()
+            assertThat(OpenApiContract.violations("RewardSummaryLevelPolicyUnconfigured", summary)).isNotEmpty()
+        }
+
+        @Test
+        fun `ledger insert failure after balance update rolls back and the same key can retry`() {
+            val credit = mutation(Change.POINT_CREDIT, 10)
+            rewards.apply(credit)
+            val debit = mutation(Change.POINT_DEBIT, 4).copy(userId = credit.userId)
+            db
+                .sql(
+                    """
+                    CREATE FUNCTION reward_test_fail_insert() RETURNS trigger LANGUAGE plpgsql AS $$
+                    BEGIN
+                        IF NEW.request_key = '${debit.key}' THEN RAISE EXCEPTION 'injected ledger failure'; END IF;
+                        RETURN NEW;
+                    END $$
+                    """.trimIndent(),
+                ).update()
+            db
+                .sql(
+                    """
+                    CREATE TRIGGER reward_test_fail_insert BEFORE INSERT ON reward_ledger_entry
+                    FOR EACH ROW EXECUTE FUNCTION reward_test_fail_insert()
+                    """.trimIndent(),
+                ).update()
+            try {
+                assertThatThrownBy { rewards.apply(debit) }
+                    .isInstanceOf(DataAccessException::class.java)
+                    .hasMessageContaining("injected ledger failure after balance update")
+            } finally {
+                db.sql("DROP TRIGGER reward_test_fail_insert ON reward_ledger_entry").update()
+                db.sql("DROP FUNCTION reward_test_fail_insert()").update()
+            }
+            assertThat(rewards.summary(credit.userId).pointBalance).isEqualTo(10)
+            assertThat(rewards.page(credit.userId, Asset.POINT, null, 20).items).hasSize(1)
+            val retried = rewards.apply(debit)
+            assertThat(retried.balanceAfter).isEqualTo(6)
+            assertThat(rewards.apply(debit)).isEqualTo(retried)
+            assertThat(rewards.summary(credit.userId).pointBalance).isEqualTo(6)
+            assertThat(rewards.page(credit.userId, Asset.POINT, null, 20).items).hasSize(2)
+        }
+
         private fun summaryOf(user: String): String {
             val response = call("/rewards/me", MockIssuer.token(user, "reward:read", user = true))
             assertThat(response.statusCode()).isEqualTo(200)
@@ -273,17 +322,11 @@ class RewardServiceTest
 
         companion object {
             private val client = HttpClient.newHttpClient()
-            private val postgres = PostgreSQLContainer("postgres:17.7-alpine").apply { start() }
 
             @JvmStatic
             @DynamicPropertySource
             fun properties(registry: DynamicPropertyRegistry) {
-                registry.add("spring.datasource.url", postgres::getJdbcUrl)
-                registry.add("spring.datasource.username", postgres::getUsername)
-                registry.add("spring.datasource.password", postgres::getPassword)
-                registry.add("reward.security.issuer", MockIssuer::issuer)
-                registry.add("reward.security.jwk-set-uri", MockIssuer::jwks)
-                registry.add("reward.security.debit-clients") { "test-client" }
+                TestDatabase.register(registry)
                 // Test fixture only; the real table is undecided (D-B05).
                 registry.add("reward.level-policy.version") { 1 }
                 listOf(0, 100, 300).forEachIndexed { index, required ->

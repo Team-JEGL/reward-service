@@ -12,9 +12,11 @@ Phase 07의 XP·게임 재화 계정 및 원장 서비스입니다. Java 25, Kot
 
 조회는 JWT의 `sub`로 제한하며 `aud`의 문자열 및 배열 형식을 허용합니다. 내부 적립과 재화 소비는 양의 금액을 받습니다. 지급은 후속 Kafka 소비자가 내부 적립 유스케이스를 호출할 예정입니다.
 
-레벨 표는 코드에 값을 두지 않고 `reward.level-policy` 설정으로 주입합니다(D-B05 확정 후). 예: `REWARD_LEVELPOLICY_VERSION=1`, `REWARD_LEVELPOLICY_LEVELS_0_LEVEL=1`, `REWARD_LEVELPOLICY_LEVELS_0_REQUIREDTOTALEXPERIENCE=0`. 레벨은 연속이어야 하고 첫 레벨은 0 XP, 필요 XP는 순증가, 최대 레벨은 마지막 항목이며 1 이상이어야 합니다. 일부만 설정했거나 규칙을 어기면 기동에 실패합니다. 정책이 설정되면 요약에 `level`, `levelPolicyVersion`, `nextLevelRequiredTotalExperience`(최대 레벨이면 `null`)를 포함하고 `GET /api/v1/level-policy`가 표를 반환합니다. 설정 전에는 초안에 정책 미설정을 나타낼 값이 없으므로 요약의 레벨 필드 3개를 생략하고 레벨 표 조회는 503을 반환합니다. 이 두 가지는 계약 초안과의 알려진 차이입니다.
+레벨 표는 코드에 값을 두지 않고 `reward.level-policy` 설정으로 주입합니다(D-B05 확정 후). 예: `REWARD_LEVELPOLICY_VERSION=1`, `REWARD_LEVELPOLICY_LEVELS_0_LEVEL=1`, `REWARD_LEVELPOLICY_LEVELS_0_REQUIREDTOTALEXPERIENCE=0`. 레벨은 연속이어야 하고 첫 레벨은 0 XP, 필요 XP는 순증가, 최대 레벨은 마지막 항목이며 1 이상이어야 합니다. 일부만 설정했거나 규칙을 어기면 기동에 실패합니다. 정책이 설정되면 요약에 `level`, `levelPolicyVersion`, `nextLevelRequiredTotalExperience`(최대 레벨이면 `null`)를 포함하고 `GET /api/v1/level-policy`가 표를 반환합니다. 정책 미설정 시 요약은 레벨 필드 3개를 생략합니다. OpenAPI의 `RewardSummary`는 설정·미설정 응답을 `oneOf`로 정의합니다. 미설정 상태에서 레벨 표 조회는 503을 반환합니다.
 
 `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `REWARD_JWT_ISSUER`를 환경에서 주입합니다. JWKS는 발급자 메타데이터로 찾으며 `REWARD_JWT_JWK_SET_URI`로 지정할 수 있습니다. `REWARD_DEBIT_CLIENTS`는 쉼표로 나눈 허용 목록으로, 기본값은 빈 목록입니다. `private_key_jwt`는 호출 클라이언트가 auth-service에 토큰을 요청할 때 사용합니다.
+
+Flyway V2는 양수 금액 및 지급·소비 유형 제약을 기존 원장에도 검증합니다. V1 원장에 정정 행(`XP_ADJUSTMENT` 또는 `POINT_ADJUSTMENT`)이 있으면 V2가 실패합니다. 이 경우 마이그레이션을 적용하기 전에 원장 정합성과 처리 방침을 확인해야 합니다.
 
 Kafka 소비, 관리자 조정, 음수 정정(D-B11), 보상 회수와 활동별 지급량, 레벨 표 값(D-B05), 운영 권한 매트릭스는 후속 범위입니다. 계정 상태 변경은 현재 JWT 만료 시 반영됩니다.
 
