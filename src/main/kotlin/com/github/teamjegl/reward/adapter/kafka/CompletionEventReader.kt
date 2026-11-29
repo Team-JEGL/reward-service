@@ -16,7 +16,6 @@ private const val COMPLETED = "challenge.participation.completed.v1"
 private const val SOURCE = "/challenge-service"
 private const val SCHEMA = "urn:team-jegl:contracts:challenge-service:event:$COMPLETED"
 private const val MAX_REWARDS = 20
-private const val COMPLETION_DATA_FIELDS = 9
 
 class InvalidCompletionEvent : RuntimeException("Invalid challenge completion event")
 
@@ -71,11 +70,11 @@ class CompletionEventReader(
     }
 
     private fun verifyData(data: JsonNode) {
-        checkEvent(data.isObject && data.size() == COMPLETION_DATA_FIELDS)
+        checkEvent(data.isObject)
         data.id("challengeId")
         data.positiveLong("challengeVersion")
         data.positiveLong("completionSequence")
-        checkEvent(data.text("progressMode") in setOf("MANUAL", "SYSTEM_EVENT"))
+        data.text("progressMode")
         data.utc("completedAt")
     }
 
@@ -86,20 +85,15 @@ class CompletionEventReader(
         for (reward in rewards) {
             when (reward.text("kind")) {
                 "EXPERIENCE" -> {
-                    experience = add(experience, reward.amount())
+                    experience = add(experience, reward.positiveLong("amount"))
                 }
 
                 "POINT" -> {
-                    points = add(points, reward.amount())
+                    points = add(points, reward.positiveLong("amount"))
                 }
 
                 "BADGE" -> {
-                    checkEvent(reward.size() == 2)
                     reward.id("badgeId")
-                }
-
-                else -> {
-                    throw InvalidCompletionEvent()
                 }
             }
         }
@@ -112,11 +106,6 @@ class CompletionEventReader(
         } catch (_: JacksonException) {
             throw InvalidCompletionEvent()
         }
-
-    private fun JsonNode.amount(): Long {
-        checkEvent(size() == 2)
-        return positiveLong("amount")
-    }
 
     private fun JsonNode.positiveLong(field: String): Long {
         val node = path(field)

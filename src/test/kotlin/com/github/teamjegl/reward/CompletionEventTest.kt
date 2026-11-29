@@ -26,18 +26,35 @@ class CompletionEventTest {
     }
 
     @Test
+    fun `ignores unknown data fields reward fields and enum values`() {
+        val record =
+            completionRecord(
+                rewards = """[{"kind":"POINT","amount":9,"future":true},
+                    {"kind":"BADGE","badgeId":"${newId()}","amount":1},
+                    {"kind":"FUTURE_KIND","amount":100}]""",
+                transform = {
+                    it.replace(""""progressMode":"MANUAL"""", """"progressMode":"FUTURE_MODE","future":{}""")
+                },
+            )
+        val event = reader.read(record)!!
+        assertThat(event.points).isEqualTo(9)
+        assertThat(event.experience).isZero()
+    }
+
+    @Test
     fun `rejects mismatched key and invalid reward values`() {
         val records =
             listOf(
                 completionRecord(key = newId().toString()),
                 completionRecord(rewards = """[{"kind":"POINT","amount":-1}]"""),
                 completionRecord(rewards = """[{"kind":"POINT","amount":2.5}]"""),
-                completionRecord(rewards = """[{"kind":"BADGE","badgeId":"${newId()}","amount":1}]"""),
+                completionRecord(rewards = """[{"kind":"BADGE","amount":1}]"""),
+                completionRecord(rewards = """[{"kind":1,"amount":1}]"""),
                 completionRecord(
                     rewards = """[{"kind":"POINT","amount":${Long.MAX_VALUE}},{"kind":"POINT","amount":1}]""",
                 ),
                 completionRecord(transform = { "$it {}" }),
-                completionRecord(transform = { it.replace(""""rewards":""", """"unknown":1,"rewards":""") }),
+                completionRecord(transform = { it.replace(""""progressMode":"MANUAL",""", "") }),
             )
         records.forEach { assertThatThrownBy { reader.read(it) }.isInstanceOf(InvalidCompletionEvent::class.java) }
     }
