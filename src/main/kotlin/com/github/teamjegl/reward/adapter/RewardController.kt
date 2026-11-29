@@ -5,7 +5,6 @@ import com.github.teamjegl.reward.domain.Asset
 import com.github.teamjegl.reward.domain.Change
 import com.github.teamjegl.reward.domain.LedgerEntry
 import com.github.teamjegl.reward.domain.Mutation
-import com.github.teamjegl.reward.domain.RewardFailure
 import com.github.teamjegl.reward.domain.Source
 import com.github.teamjegl.reward.domain.parseId
 import org.springframework.http.HttpStatus
@@ -26,7 +25,20 @@ class RewardController(
     @GetMapping("/api/v1/rewards/me")
     fun summary(
         @AuthenticationPrincipal jwt: Jwt,
-    ) = rewards.summary(parseId(checkNotNull(jwt.subject)))
+    ): Map<String, Any?> {
+        val summary = rewards.summary(parseId(checkNotNull(jwt.subject)))
+        return buildMap {
+            put("userId", summary.userId)
+            put("totalExperience", summary.totalExperience)
+            // D-B05 is undecided, so without a configured policy the three level fields are omitted.
+            summary.level?.let {
+                put("level", it.level)
+                put("levelPolicyVersion", it.policyVersion)
+                put("nextLevelRequiredTotalExperience", it.nextLevelRequiredTotalExperience)
+            }
+            put("pointBalance", summary.pointBalance)
+        }
+    }
 
     @GetMapping("/api/v1/experience-ledger-entries")
     fun experience(
@@ -43,7 +55,10 @@ class RewardController(
     ) = page(jwt, Asset.POINT, cursor, limit)
 
     @GetMapping("/api/v1/level-policy")
-    fun levelPolicy(): Nothing = throw RewardFailure("REWARD_LEVEL_POLICY_UNCONFIGURED")
+    fun levelPolicy(): Map<String, Any> {
+        val policy = rewards.levelPolicy()
+        return mapOf("version" to policy.version, "maxLevel" to policy.maxLevel, "levels" to policy.levels)
+    }
 
     @PostMapping("/api/v1/point-debits")
     @ResponseStatus(HttpStatus.CREATED)

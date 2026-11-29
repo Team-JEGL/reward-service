@@ -3,8 +3,10 @@ package com.github.teamjegl.reward.application
 import com.github.teamjegl.reward.domain.Asset
 import com.github.teamjegl.reward.domain.LedgerEntry
 import com.github.teamjegl.reward.domain.LedgerPage
+import com.github.teamjegl.reward.domain.LevelPolicy
 import com.github.teamjegl.reward.domain.Mutation
 import com.github.teamjegl.reward.domain.RewardFailure
+import com.github.teamjegl.reward.domain.RewardSummary
 import com.github.teamjegl.reward.domain.newId
 import com.github.teamjegl.reward.domain.parseId
 import com.github.teamjegl.reward.domain.valid
@@ -18,7 +20,10 @@ import java.util.UUID
 @Service
 class RewardService(
     private val store: RewardStore,
+    settings: LevelPolicySettings,
 ) {
+    private val policy: LevelPolicy? = settings.policy()
+
     @Transactional
     fun apply(mutation: Mutation): LedgerEntry {
         val previous = store.lockRequest(mutation)
@@ -32,7 +37,12 @@ class RewardService(
         return LedgerEntry(newId(), mutation, updated, Instant.now().truncatedTo(ChronoUnit.MILLIS)).also(store::save)
     }
 
-    fun summary(userId: UUID) = store.summary(userId)
+    fun summary(userId: UUID): RewardSummary {
+        val balances = store.summary(userId)
+        return balances.copy(level = policy?.standing(balances.totalExperience))
+    }
+
+    fun levelPolicy(): LevelPolicy = policy ?: throw RewardFailure("REWARD_LEVEL_POLICY_UNCONFIGURED")
 
     fun page(
         userId: UUID,

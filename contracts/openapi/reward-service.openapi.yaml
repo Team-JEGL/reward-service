@@ -1,6 +1,8 @@
 # reward-service OpenAPI 3.1 계약 초안 (v0.1.0-draft).
-# components 중 platform-common/openapi/common-components.yaml 과 같은 이름의 항목은 공통 원본의 복사본이다.
-# 직접 수정하지 말고 공통 원본을 고친 뒤 동기화한다(validate-contracts.mjs 가 불일치를 실패로 보고).
+# components 중 platform-common/openapi/common-components.yaml (v0.1.0-draft) 과 같은 이름의 항목은 공통 원본의 복사본이다.
+# 직접 수정하지 말고 platform-common 원본을 고친 뒤 이 파일로 복사해 동기화한다.
+# 일치 검사(validate-contracts.mjs)는 platform-common 계약 트리에서 실행하며 이 저장소 CI에는 아직 없다.
+# 아래 계약 초안과의 차이: level-policy 503, 정책 미설정 시 요약의 레벨 필드 생략 (D-B05 대기).
 openapi: 3.1.0
 info:
   title: reward-service API
@@ -27,8 +29,9 @@ paths:
       responses:
         "200":
           description: |
-            지급 이력이 없는 사용자도 잔액과 XP 합계를 0으로 반환한다.
-            D-B05 확정 전에는 레벨 필드 3개가 생략된다. 이 응답은 아래 목표 RewardSummary 스키마와 차이가 있다.
+            요약. 지급 이력이 없는 사용자도 초기값으로 응답(404 아님).
+            레벨 필드는 설정된 레벨 정책(reward.level-policy)으로 계산한다. 정책이 설정되지 않은 동안(D-B05 대기)은
+            레벨 필드 3개를 생략하므로 이때의 응답은 아래 RewardSummary 스키마와 차이가 있다.
           content:
             application/json:
               schema:
@@ -153,7 +156,9 @@ paths:
               schema:
                 $ref: "#/components/schemas/LevelPolicy"
         "503":
-          description: D-B05 정책 미설정 (REWARD_LEVEL_POLICY_UNCONFIGURED)
+          description: |
+            레벨 정책 미설정 (REWARD_LEVEL_POLICY_UNCONFIGURED). 계약 초안에 없는 응답·오류 코드이며
+            platform-common ERROR_CODES 등록이 필요하다.
           content:
             application/problem+json:
               schema:

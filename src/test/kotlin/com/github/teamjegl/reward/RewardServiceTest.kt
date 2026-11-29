@@ -154,19 +154,37 @@ class RewardServiceTest
         }
 
         @Test
-        fun `removed writes are denied and public level policy reports unconfigured`() {
+        fun `removed writes are denied and configured level policy drives summary levels`() {
             val token = MockIssuer.token("test-client", "reward.point:debit")
             for (path in listOf("/experience-grants", "/point-credits", "/admin/reward-adjustments")) {
                 assertThat(call(path, token, "{}").statusCode()).isEqualTo(403)
             }
             val policy = call("/level-policy", null)
-            assertThat(policy.statusCode()).isEqualTo(503)
-            assertThat(policy.body()).contains("REWARD_LEVEL_POLICY_UNCONFIGURED")
-            val reader = MockIssuer.token(newId().toString(), "reward:read", user = true)
-            val summary = call("/rewards/me", reader)
-            assertThat(summary.statusCode()).isEqualTo(200)
-            assertThat(summary.body()).doesNotContain("\"level\"", "\"levelPolicyVersion\"")
-            assertThat(summary.body()).doesNotContain("nextLevelRequiredTotalExperience")
+            assertThat(policy.statusCode()).isEqualTo(200)
+            assertThat(policy.body()).contains(
+                "\"version\":1",
+                "\"maxLevel\":3",
+                "\"level\":1,\"requiredTotalExperience\":0",
+                "\"level\":3,\"requiredTotalExperience\":300",
+            )
+            val fresh = newId()
+            assertThat(summaryOf(fresh.toString())).contains("\"level\":1", "\"nextLevelRequiredTotalExperience\":100")
+            rewards.apply(mutation(Change.XP_GRANT, 110).copy(userId = fresh))
+            assertThat(summaryOf(fresh.toString())).contains(
+                "\"totalExperience\":110",
+                "\"level\":2",
+                "\"levelPolicyVersion\":1",
+                "\"nextLevelRequiredTotalExperience\":300",
+                "\"pointBalance\":0",
+            )
+            rewards.apply(mutation(Change.XP_GRANT, 500).copy(userId = fresh))
+            assertThat(summaryOf(fresh.toString())).contains("\"level\":3", "\"nextLevelRequiredTotalExperience\":null")
+        }
+
+        private fun summaryOf(user: String): String {
+            val response = call("/rewards/me", MockIssuer.token(user, "reward:read", user = true))
+            assertThat(response.statusCode()).isEqualTo(200)
+            return response.body()
         }
 
         @Test
@@ -266,6 +284,12 @@ class RewardServiceTest
                 registry.add("reward.security.issuer", MockIssuer::issuer)
                 registry.add("reward.security.jwk-set-uri", MockIssuer::jwks)
                 registry.add("reward.security.debit-clients") { "test-client" }
+                // Test fixture only; the real table is undecided (D-B05).
+                registry.add("reward.level-policy.version") { 1 }
+                listOf(0, 100, 300).forEachIndexed { index, required ->
+                    registry.add("reward.level-policy.levels[$index].level") { index + 1 }
+                    registry.add("reward.level-policy.levels[$index].required-total-experience") { required }
+                }
             }
         }
     }

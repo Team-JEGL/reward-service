@@ -47,6 +47,7 @@ data class RewardSummary(
     val userId: UUID,
     val totalExperience: Long,
     val pointBalance: Long,
+    val level: LevelStanding? = null,
 )
 
 data class LedgerPage(
