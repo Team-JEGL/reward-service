@@ -201,7 +201,12 @@ class RewardServiceTest
                     """
                     CREATE FUNCTION reward_test_fail_insert() RETURNS trigger LANGUAGE plpgsql AS $$
                     BEGIN
-                        IF NEW.request_key = '${debit.key}' THEN RAISE EXCEPTION 'injected ledger failure'; END IF;
+                        IF NEW.request_key = '${debit.key}' AND EXISTS (
+                            SELECT 1 FROM reward_account
+                            WHERE user_id = NEW.user_id AND asset = NEW.asset AND balance = NEW.balance_after
+                        ) THEN
+                            RAISE EXCEPTION 'injected ledger failure after balance update';
+                        END IF;
                         RETURN NEW;
                     END $$
                     """.trimIndent(),
@@ -216,7 +221,7 @@ class RewardServiceTest
             try {
                 assertThatThrownBy { rewards.apply(debit) }
                     .isInstanceOf(DataAccessException::class.java)
-                    .hasMessageContaining("injected ledger failure after balance update")
+                    .hasStackTraceContaining("injected ledger failure after balance update")
             } finally {
                 db.sql("DROP TRIGGER reward_test_fail_insert ON reward_ledger_entry").update()
                 db.sql("DROP FUNCTION reward_test_fail_insert()").update()
