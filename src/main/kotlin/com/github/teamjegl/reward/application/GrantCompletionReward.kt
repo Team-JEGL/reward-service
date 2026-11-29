@@ -15,8 +15,12 @@ data class CompletionReward(
     val points: Long,
 )
 
+class CompletionRewardMismatch : RuntimeException("Challenge completion reward snapshot changed")
+
 interface RewardInbox {
     fun claim(eventId: UUID): Boolean
+
+    fun claimCompletion(event: CompletionReward): Boolean
 }
 
 @Service
@@ -26,7 +30,7 @@ class GrantCompletionReward(
 ) {
     @Transactional
     fun grant(event: CompletionReward) {
-        if (!inbox.claim(event.eventId)) return
+        if (!inbox.claim(event.eventId) || !inbox.claimCompletion(event)) return
         if (event.experience > 0) {
             rewards.levelPolicy()
             grant(event, Change.XP_GRANT, event.experience)

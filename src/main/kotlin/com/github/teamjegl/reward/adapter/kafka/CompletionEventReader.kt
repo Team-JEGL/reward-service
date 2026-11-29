@@ -16,6 +16,7 @@ private const val COMPLETED = "challenge.participation.completed.v1"
 private const val SOURCE = "/challenge-service"
 private const val SCHEMA = "urn:team-jegl:contracts:challenge-service:event:$COMPLETED"
 private const val MAX_REWARDS = 20
+private const val COMPLETION_DATA_FIELDS = 9
 
 class InvalidCompletionEvent : RuntimeException("Invalid challenge completion event")
 
@@ -70,6 +71,7 @@ class CompletionEventReader(
     }
 
     private fun verifyData(data: JsonNode) {
+        checkEvent(data.isObject && data.size() == COMPLETION_DATA_FIELDS)
         data.id("challengeId")
         data.positiveLong("challengeVersion")
         data.positiveLong("completionSequence")

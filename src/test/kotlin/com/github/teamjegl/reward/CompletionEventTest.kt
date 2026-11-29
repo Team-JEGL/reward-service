@@ -37,6 +37,7 @@ class CompletionEventTest {
                     rewards = """[{"kind":"POINT","amount":${Long.MAX_VALUE}},{"kind":"POINT","amount":1}]""",
                 ),
                 completionRecord(transform = { "$it {}" }),
+                completionRecord(transform = { it.replace(""""rewards":""", """"unknown":1,"rewards":""") }),
             )
         records.forEach { assertThatThrownBy { reader.read(it) }.isInstanceOf(InvalidCompletionEvent::class.java) }
     }

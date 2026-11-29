@@ -1,5 +1,6 @@
 package com.github.teamjegl.reward.adapter.kafka
 
+import com.github.teamjegl.reward.application.CompletionRewardMismatch
 import com.github.teamjegl.reward.application.GrantCompletionReward
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.common.TopicPartition
@@ -37,7 +38,7 @@ class RewardKafkaConfiguration {
         val dlt = DeadLetterPublishingRecoverer(template) { _, _ -> TopicPartition(REWARD_DLT, -1) }
         dlt.setFailIfSendResultIsError(true)
         return DefaultErrorHandler(dlt, FixedBackOff(RETRY_INTERVAL_MS, RETRIES)).apply {
-            addNotRetryableExceptions(InvalidCompletionEvent::class.java)
+            addNotRetryableExceptions(InvalidCompletionEvent::class.java, CompletionRewardMismatch::class.java)
         }
     }
 }
