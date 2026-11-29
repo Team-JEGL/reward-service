@@ -10,7 +10,7 @@ Phase 07의 XP·게임 재화 계정 및 원장 서비스입니다. Java 25, Kot
 
 차감은 UUID v7 `Idempotency-Key`를 요구합니다. 같은 호출 주체와 키가 처리 중이면 409 `IDEMPOTENCY_REQUEST_IN_PROGRESS`를 반환합니다. 성공한 동일 요청은 기존 원장 항목을 반환하며 입력이 바뀌면 422를 반환합니다. 잔액 부족 등 롤백된 요청의 키는 재시도할 수 있습니다. 원장 항목 자체가 멱등성 기록입니다.
 
-조회는 JWT의 `sub`로 제한하며 `aud`의 문자열 및 배열 형식을 허용합니다. 내부 적립과 재화 소비는 양의 금액을 받습니다. 지급은 후속 Kafka 소비자가 내부 적립 유스케이스를 호출할 예정입니다.
+조회는 JWT의 `sub`로 제한하며 `aud`의 문자열 및 배열 형식을 허용합니다. 내부 적립과 재화 소비는 양의 금액을 받습니다. 챌린지 완료 보상은 Kafka 이벤트를 통해 지급합니다.
 
 레벨 표는 코드에 값을 두지 않고 `reward.level-policy` 설정으로 주입합니다(D-B05 확정 후). 예: `REWARD_LEVELPOLICY_VERSION=1`, `REWARD_LEVELPOLICY_LEVELS_0_LEVEL=1`, `REWARD_LEVELPOLICY_LEVELS_0_REQUIREDTOTALEXPERIENCE=0`. 레벨은 연속이어야 하고 첫 레벨은 0 XP, 필요 XP는 순증가, 최대 레벨은 마지막 항목이며 1 이상이어야 합니다. 일부만 설정했거나 규칙을 어기면 기동에 실패합니다. 정책이 설정되면 요약에 `level`, `levelPolicyVersion`, `nextLevelRequiredTotalExperience`(최대 레벨이면 `null`)를 포함하고 `GET /api/v1/level-policy`가 표를 반환합니다. 정책 미설정 시 요약은 레벨 필드 3개를 생략합니다. OpenAPI의 `RewardSummary`는 설정·미설정 응답을 `oneOf`로 정의합니다. 미설정 상태에서 레벨 표 조회는 503을 반환합니다.
 
@@ -18,6 +18,16 @@ Phase 07의 XP·게임 재화 계정 및 원장 서비스입니다. Java 25, Kot
 
 Flyway V2는 양수 금액 및 지급·소비 유형 제약을 기존 원장에도 검증합니다. V1 원장에 정정 행(`XP_ADJUSTMENT` 또는 `POINT_ADJUSTMENT`)이 있으면 V2가 실패합니다. 이 경우 마이그레이션을 적용하기 전에 원장 정합성과 처리 방침을 확인해야 합니다.
 
-Kafka 소비, 관리자 조정, 음수 정정(D-B11), 보상 회수와 활동별 지급량, 레벨 표 값(D-B05), 운영 권한 매트릭스는 후속 범위입니다. 계정 상태 변경은 현재 JWT 만료 시 반영됩니다.
+지급 결과 이벤트 발행, 관리자 조정, 음수 정정(D-B11), 보상 회수와 활동별 지급량, 레벨 표 값(D-B05), 운영 권한 매트릭스는 후속 범위입니다. 계정 상태 변경은 현재 JWT 만료 시 반영됩니다.
 
-`./gradlew --no-daemon build`는 PostgreSQL Testcontainers, 서명 JWT 및 모의 JWKS 통합 테스트, Kover(80%), ktlint, detekt를 실행합니다. GitHub Actions에서 별도로 Git 이력의 시크릿을 스캔합니다.
+`./gradlew --no-daemon build`는 Kafka 및 PostgreSQL Testcontainers, 서명 JWT 및 모의 JWKS 통합 테스트, Kover(80%), ktlint, detekt를 실행합니다. GitHub Actions에서 별도로 Git 이력의 시크릿을 스캔합니다.
+
+## Kafka 챌린지 완료 보상
+
+`challenge.participation.events`에서 `challenge.participation.completed.v1`을 `reward-service` 그룹으로 소비합니다. CloudEvents 봉투와 참여 ID 키를 검사하고, 완료 시점의 보상 스냅샷에서 XP와 포인트를 종류별로 합산합니다. 배지 지급은 배지 서비스의 책임입니다. XP가 포함된 이벤트는 기존 레벨 정책 설정이 없으면 전체 지급을 거부합니다.
+
+Flyway V3의 inbox는 이벤트 ID로 재전달을 제거합니다. 원장은 자산별 완료 ID로 다른 이벤트 ID를 가진 동일 지급을 차단합니다. inbox, 잔액, 원장은 PostgreSQL 트랜잭션 하나에서 커밋하고 Kafka 오프셋은 처리 성공 뒤 커밋합니다.
+
+잘못된 이벤트는 즉시 DLT로 보내고, 처리 실패는 최초 시도 후 1초 간격으로 최대 두 번 재시도합니다. DLT는 공유 소스 토픽의 다른 소비자와 격리하기 위해 `challenge.participation.events.reward-service.dlt`를 사용합니다. DLT 발행이 확인된 뒤 원본 오프셋을 커밋합니다.
+
+`SPRING_KAFKA_BOOTSTRAP_SERVERS`로 브로커를 지정하고, 원본 및 DLT 토픽과 소비 그룹 권한을 미리 준비합니다. Kafka 소비를 끌 때는 `REWARD_KAFKA_ENABLED=false`를 사용합니다.

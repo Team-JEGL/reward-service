@@ -1,0 +1,167 @@
+package com.github.teamjegl.reward
+
+import com.github.teamjegl.reward.adapter.kafka.CHALLENGE_TOPIC
+import com.github.teamjegl.reward.adapter.kafka.REWARD_DLT
+import com.github.teamjegl.reward.application.RewardService
+import com.github.teamjegl.reward.domain.Asset
+import com.github.teamjegl.reward.domain.Change
+import com.github.teamjegl.reward.domain.Mutation
+import com.github.teamjegl.reward.domain.Source
+import com.github.teamjegl.reward.domain.newId
+import org.apache.kafka.clients.admin.Admin
+import org.apache.kafka.clients.admin.NewTopic
+import org.apache.kafka.clients.consumer.ConsumerRecord
+import org.apache.kafka.clients.consumer.KafkaConsumer
+import org.apache.kafka.clients.producer.ProducerRecord
+import org.assertj.core.api.Assertions.assertThat
+import org.awaitility.Awaitility.await
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.kafka.core.KafkaTemplate
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import org.testcontainers.kafka.KafkaContainer
+import org.testcontainers.utility.DockerImageName
+import java.time.Duration
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+@SpringBootTest(
+    properties = [
+        "reward.level-policy.version=1",
+        "reward.level-policy.levels[0].level=1",
+        "reward.level-policy.levels[0].required-total-experience=0",
+    ],
+)
+class RewardKafkaTest {
+    @Autowired
+    private lateinit var kafka: KafkaTemplate<String, String>
+
+    @Autowired
+    private lateinit var service: RewardService
+
+    @Autowired
+    private lateinit var db: JdbcClient
+
+    @Test
+    fun `redelivery and republished completion only credit once`() {
+        val user = newId()
+        val completion = newId()
+        val rewards = """[{"kind":"EXPERIENCE","amount":12},{"kind":"POINT","amount":9}]"""
+        val original =
+            completionRecord(userId = user.toString(), completionId = completion.toString(), rewards = rewards)
+        send(original)
+        send(original)
+        send(
+            completionRecord(
+                userId = user.toString(),
+                completionId = completion.toString(),
+                participationId = original.key(),
+                rewards = rewards,
+            ),
+        )
+        val marker = newId()
+        send(completionRecord(userId = marker.toString(), participationId = original.key(), rewards = rewards))
+        await().atMost(Duration.ofSeconds(30)).untilAsserted {
+            assertThat(service.summary(marker).pointBalance).isEqualTo(9)
+            assertThat(service.summary(user).pointBalance).isEqualTo(9)
+            assertThat(service.summary(user).totalExperience).isEqualTo(12)
+            assertThat(service.page(user, Asset.EXPERIENCE, null, 10).items).hasSize(1)
+            assertThat(service.page(user, Asset.POINT, null, 10).items).hasSize(1)
+        }
+    }
+
+    @Test
+    fun `invalid events reach DLT without credits`() {
+        val user = newId()
+        val invalid = completionRecord(userId = user.toString(), rewards = """[{"kind":"POINT","amount":0}]""")
+        send(invalid)
+        waitForDeadLetters(invalid)
+        assertThat(service.summary(user).pointBalance).isZero()
+        assertThat(service.summary(user).totalExperience).isZero()
+        assertThat(inboxCount(invalid)).isZero()
+    }
+
+    @Test
+    fun `failed balance update rolls back inbox and new equivalent delivery can succeed`() {
+        val user = newId()
+        service.apply(Mutation(newId(), "setup", user, Change.POINT_CREDIT, Long.MAX_VALUE, Source("TEST", newId())))
+        val record =
+            completionRecord(
+                userId = user.toString(),
+                rewards = """[{"kind":"EXPERIENCE","amount":1},{"kind":"POINT","amount":1}]""",
+            )
+        send(record)
+        waitForDeadLetters(record)
+        assertThat(inboxCount(record)).isZero()
+        assertThat(service.summary(user).totalExperience).isZero()
+        assertThat(service.page(user, Asset.EXPERIENCE, null, 10).items).isEmpty()
+        service.apply(Mutation(newId(), "setup", user, Change.POINT_DEBIT, 1, Source("TEST", newId())))
+        send(record)
+        await().atMost(Duration.ofSeconds(30)).untilAsserted {
+            assertThat(inboxCount(record)).isEqualTo(1)
+            assertThat(service.summary(user).pointBalance).isEqualTo(Long.MAX_VALUE)
+            assertThat(service.summary(user).totalExperience).isEqualTo(1)
+        }
+    }
+
+    private fun inboxCount(record: ConsumerRecord<String, String>): Long {
+        val id =
+            tools.jackson.databind.json.JsonMapper
+                .builder()
+                .build()
+                .readTree(record.value())
+                .get("id")
+                .asString()
+        return db
+            .sql("SELECT count(*) FROM reward_inbox WHERE event_id = ?")
+            .param(UUID.fromString(id))
+            .query(Long::class.javaObjectType)
+            .single()
+    }
+
+    private fun send(record: ConsumerRecord<String, String>) {
+        val outbound = ProducerRecord(CHALLENGE_TOPIC, null, record.key(), record.value(), record.headers())
+        kafka.send(outbound).get(10, TimeUnit.SECONDS)
+    }
+
+    private fun waitForDeadLetters(vararg records: ConsumerRecord<String, String>) {
+        val expected = records.map { it.value() }.toMutableSet()
+        val properties =
+            mapOf(
+                "bootstrap.servers" to broker.bootstrapServers,
+                "group.id" to newId().toString(),
+                "auto.offset.reset" to "earliest",
+                "key.deserializer" to "org.apache.kafka.common.serialization.StringDeserializer",
+                "value.deserializer" to "org.apache.kafka.common.serialization.StringDeserializer",
+            )
+        KafkaConsumer<String, String>(properties).use { consumer ->
+            consumer.subscribe(listOf(REWARD_DLT))
+            await().pollInSameThread().atMost(Duration.ofSeconds(30)).until {
+                consumer.poll(Duration.ofMillis(250)).forEach { expected.remove(it.value()) }
+                expected.isEmpty()
+            }
+        }
+    }
+
+    companion object {
+        private val broker =
+            KafkaContainer(DockerImageName.parse("apache/kafka-native:4.1.0")).apply {
+                start()
+                Admin.create(mapOf("bootstrap.servers" to bootstrapServers)).use { admin ->
+                    val topics = listOf(CHALLENGE_TOPIC, REWARD_DLT).map { NewTopic(it, 3, 1) }
+                    admin.createTopics(topics).all().get(15, TimeUnit.SECONDS)
+                }
+            }
+
+        @JvmStatic
+        @DynamicPropertySource
+        fun properties(registry: DynamicPropertyRegistry) {
+            TestDatabase.register(registry)
+            registry.add("reward.kafka.enabled") { true }
+            registry.add("spring.kafka.bootstrap-servers", broker::getBootstrapServers)
+        }
+    }
+}

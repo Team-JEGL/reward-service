@@ -17,6 +17,7 @@ object TestDatabase {
         registry.add("spring.datasource.url", postgres::getJdbcUrl)
         registry.add("spring.datasource.username", postgres::getUsername)
         registry.add("spring.datasource.password", postgres::getPassword)
+        registry.add("reward.kafka.enabled") { false }
         registry.add("reward.security.issuer", MockIssuer::issuer)
         registry.add("reward.security.jwk-set-uri", MockIssuer::jwks)
         registry.add("reward.security.debit-clients") { "test-client" }

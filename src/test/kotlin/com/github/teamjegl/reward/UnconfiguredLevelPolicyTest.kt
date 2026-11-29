@@ -1,5 +1,8 @@
 package com.github.teamjegl.reward
 
+import com.github.teamjegl.reward.application.CompletionReward
+import com.github.teamjegl.reward.application.GrantCompletionReward
+import com.github.teamjegl.reward.application.RewardService
 import com.github.teamjegl.reward.domain.newId
 import org.assertj.core.api.Assertions.assertThat
 import org.assertj.core.api.Assertions.assertThatThrownBy
@@ -23,6 +26,8 @@ class UnconfiguredLevelPolicyTest
     constructor(
         @LocalServerPort
         private val port: Int,
+        private val grants: GrantCompletionReward,
+        private val rewards: RewardService,
     ) {
         @Test
         fun `default HTTP summary and policy error match OpenAPI schemas`() {
@@ -49,6 +54,15 @@ class UnconfiguredLevelPolicyTest
                     "reward.level-policy.levels[0].required-total-experience=0",
                 )
             }.hasRootCauseMessage("reward.level-policy.version is required")
+        }
+
+        @Test
+        fun `an XP completion requires configured level policy before any asset is credited`() {
+            val userId = newId()
+            val event = CompletionReward(newId(), newId(), userId, experience = 1, points = 1)
+            assertThatThrownBy { grants.grant(event) }.hasMessage("REWARD_LEVEL_POLICY_UNCONFIGURED")
+            assertThat(rewards.summary(userId).totalExperience).isZero()
+            assertThat(rewards.summary(userId).pointBalance).isZero()
         }
 
         @Suppress("SpreadOperator")
