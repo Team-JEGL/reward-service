@@ -95,8 +95,11 @@ class UnconfiguredLevelPolicyTest
         private fun startApplication(vararg settings: String): ConfigurableApplicationContext {
             val properties = mutableMapOf<String, Any>("server.port" to 0)
             TestDatabase.register { key, value -> properties[key] = checkNotNull(value.get()) }
-            val args = settings.map { "--$it" }.toTypedArray()
-            return SpringApplicationBuilder(RewardApplication::class.java).properties(properties).run(*args)
+            for (setting in settings) {
+                properties[setting.substringBefore('=')] = setting.substringAfter('=')
+            }
+            val args = properties.map { (key, value) -> "--$key=$value" }.toTypedArray()
+            return SpringApplicationBuilder(RewardApplication::class.java).run(*args)
         }
 
         private fun get(
