@@ -2,6 +2,7 @@ package com.github.teamjegl.reward.adapter.kafka
 
 import com.github.teamjegl.reward.application.CompletionRewardMismatch
 import com.github.teamjegl.reward.application.GrantCompletionReward
+import com.github.teamjegl.reward.application.RewardService
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.common.TopicPartition
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
@@ -24,7 +25,12 @@ private const val RETRIES = 2L
 class RewardKafkaListener(
     private val reader: CompletionEventReader,
     private val rewards: GrantCompletionReward,
+    rewardService: RewardService,
 ) {
+    init {
+        rewardService.levelPolicy()
+    }
+
     @KafkaListener(topics = [CHALLENGE_TOPIC], groupId = "reward-service")
     fun receive(record: ConsumerRecord<String, String>) {
         reader.read(record)?.let(rewards::grant)

@@ -24,10 +24,10 @@ Flyway V2는 양수 금액 및 지급·소비 유형 제약을 기존 원장에�
 
 ## Kafka 챌린지 완료 보상
 
-`challenge.participation.events`에서 `challenge.participation.completed.v1`을 `reward-service` 그룹으로 소비합니다. CloudEvents 봉투와 참여 ID 키를 검사하고, 완료 시점의 보상 스냅샷에서 XP와 포인트를 종류별로 합산합니다. 배지 지급은 배지 서비스의 책임입니다. XP가 포함된 이벤트는 기존 레벨 정책 설정이 없으면 전체 지급을 거부합니다.
+`challenge.participation.events`에서 `challenge.participation.completed.v1`을 `reward-service` 그룹으로 소비합니다. CloudEvents 봉투와 참여 ID 키를 검사하고, 완료 시점의 보상 스냅샷에서 XP와 포인트를 종류별로 합산합니다. 소비자는 미지의 필드와 보상 종류를 건너뜁니다. 배지 지급은 배지 서비스의 책임입니다.
 
 Flyway V3의 inbox는 이벤트 ID로 재전달을 제거합니다. 완료 ID별로 정규화한 수령자·XP·포인트를 저장하여 재발행의 지급 내용이 바뀌면 거부합니다. 원장은 자산별 완료 ID로 지급을 한 번만 기록합니다. inbox, 잔액, 원장은 PostgreSQL 트랜잭션 하나에서 커밋하고 Kafka 오프셋은 처리 성공 뒤 커밋합니다.
 
 잘못된 이벤트는 즉시 DLT로 보내고, 처리 실패는 최초 시도 후 1초 간격으로 최대 두 번 재시도합니다. DLT는 공유 소스 토픽의 다른 소비자와 격리하기 위해 `challenge.participation.events.reward-service.dlt`를 사용합니다. DLT 발행이 확인된 뒤 원본 오프셋을 커밋합니다.
 
-`SPRING_KAFKA_BOOTSTRAP_SERVERS`로 브로커를 지정하고, 원본 및 DLT 토픽과 소비 그룹 권한을 미리 준비합니다. Kafka 소비를 끌 때는 `REWARD_KAFKA_ENABLED=false`를 사용합니다.
+`SPRING_KAFKA_BOOTSTRAP_SERVERS`로 브로커를 지정하고, 원본 및 DLT 토픽과 소비 그룹 권한을 미리 준비합니다. Kafka 소비는 기본으로 활성화되며, 유효한 `reward.level-policy` 설정이 없으면 서비스 기동이 실패합니다. 레벨 정책을 아직 설정할 수 없으면 `REWARD_KAFKA_ENABLED=false`로 소비를 끈 상태에서 기동합니다.
