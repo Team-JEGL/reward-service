@@ -2,6 +2,9 @@ package com.github.teamjegl.reward
 
 import com.github.teamjegl.reward.adapter.kafka.CHALLENGE_TOPIC
 import com.github.teamjegl.reward.adapter.kafka.REWARD_DLT
+import com.github.teamjegl.reward.application.CompletionReward
+import com.github.teamjegl.reward.application.CompletionRewardMismatch
+import com.github.teamjegl.reward.application.GrantCompletionReward
 import com.github.teamjegl.reward.application.RewardService
 import com.github.teamjegl.reward.domain.Asset
 import com.github.teamjegl.reward.domain.Change
@@ -34,6 +37,7 @@ import org.testcontainers.utility.DockerImageName
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -50,6 +54,9 @@ class RewardKafkaTest {
 
     @Autowired
     private lateinit var service: RewardService
+
+    @Autowired
+    private lateinit var grants: GrantCompletionReward
 
     @Autowired
     private lateinit var db: JdbcClient
@@ -130,6 +137,53 @@ class RewardKafkaTest {
             assertThat(inboxCount(record)).isEqualTo(1)
             assertThat(service.summary(user).pointBalance).isEqualTo(Long.MAX_VALUE)
             assertThat(service.summary(user).totalExperience).isEqualTo(1)
+        }
+    }
+
+    @Test
+    fun `concurrent redelivery and equivalent republication pay once`() {
+        val first = CompletionReward(newId(), newId(), newId(), experience = 5, points = 7)
+        assertThat(concurrentGrants(first, first, first.copy(eventId = newId()))).containsOnly(true)
+        assertThat(service.summary(first.userId).totalExperience).isEqualTo(5)
+        assertThat(service.summary(first.userId).pointBalance).isEqualTo(7)
+        assertThat(service.page(first.userId, Asset.EXPERIENCE, null, 10).items).hasSize(1)
+        assertThat(service.page(first.userId, Asset.POINT, null, 10).items).hasSize(1)
+    }
+
+    @Test
+    fun `concurrent conflicting snapshots commit only the winning grant`() {
+        val first = CompletionReward(newId(), newId(), newId(), experience = 0, points = 7)
+        val second = first.copy(eventId = newId(), points = 9)
+        val results = concurrentGrants(first, second)
+        assertThat(results).containsExactlyInAnyOrder(true, false)
+        val winner = if (results.first()) first else second
+        assertThat(service.summary(first.userId).pointBalance).isEqualTo(winner.points)
+        assertThat(service.page(first.userId, Asset.POINT, null, 10).items).hasSize(1)
+    }
+
+    private fun concurrentGrants(vararg events: CompletionReward): List<Boolean> {
+        val ready = CountDownLatch(events.size)
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(events.size)
+        try {
+            val futures =
+                events.map { event ->
+                    executor.submit<Boolean> {
+                        ready.countDown()
+                        check(start.await(10, TimeUnit.SECONDS))
+                        try {
+                            grants.grant(event)
+                            true
+                        } catch (_: CompletionRewardMismatch) {
+                            false
+                        }
+                    }
+                }
+            check(ready.await(10, TimeUnit.SECONDS))
+            start.countDown()
+            return futures.map { it.get(10, TimeUnit.SECONDS) }
+        } finally {
+            executor.shutdownNow()
         }
     }
 
