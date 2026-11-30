@@ -30,4 +30,6 @@ Flyway V3의 inbox는 이벤트 ID로 재전달을 제거합니다. 완료 ID별
 
 잘못된 이벤트는 즉시 DLT로 보내고, 처리 실패는 최초 시도 후 1초 간격으로 최대 두 번 재시도합니다. DLT는 공유 소스 토픽의 다른 소비자와 격리하기 위해 `challenge.participation.events.reward-service.dlt`를 사용합니다. DLT 발행이 확인된 뒤 원본 오프셋을 커밋합니다.
 
-`SPRING_KAFKA_BOOTSTRAP_SERVERS`로 브로커를 지정하고, 원본 및 DLT 토픽과 소비 그룹 권한을 미리 준비합니다. Kafka 소비는 기본으로 활성화되며, 유효한 `reward.level-policy` 설정이 없으면 서비스 기동이 실패합니다. 레벨 정책을 아직 설정할 수 없으면 `REWARD_KAFKA_ENABLED=false`로 소비를 끈 상태에서 기동합니다.
+`SPRING_KAFKA_BOOTSTRAP_SERVERS`로 브로커를 지정하고, 원본 및 DLT 토픽과 소비 그룹 권한을 미리 준비합니다. 발행 토픽 `reward.experience.events`, `reward.level.events`와 쓰기 권한도 미리 준비합니다. `REWARD_KAFKA_ENABLED=false`는 완료 이벤트 소비와 Outbox 발행을 중지합니다.
+
+XP 지급은 원장과 같은 트랜잭션에 `reward.experience.granted.v1`을 기록합니다. 설정된 레벨 정책에서 레벨이 상승하면 `reward.level.increased.v1`을 한 건 더 기록합니다. Relay는 Kafka 확인 후 발행 완료를 기록합니다. 확인과 DB 커밋 사이에 장애가 발생하면 같은 CloudEvent ID로 재발행할 수 있습니다.

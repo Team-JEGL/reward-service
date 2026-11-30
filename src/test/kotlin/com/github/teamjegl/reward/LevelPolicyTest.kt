@@ -2,6 +2,7 @@ package com.github.teamjegl.reward
 
 import com.github.teamjegl.reward.adapter.RewardController
 import com.github.teamjegl.reward.application.LevelPolicySettings
+import com.github.teamjegl.reward.application.RewardResultEvents
 import com.github.teamjegl.reward.application.RewardService
 import com.github.teamjegl.reward.application.RewardStore
 import com.github.teamjegl.reward.domain.Asset
@@ -21,7 +22,8 @@ import java.util.UUID
 class LevelPolicyTest {
     @Test
     fun `unconfigured policy is reported and level fields are omitted`() {
-        val rewards = RewardService(SummaryStore, LevelPolicySettings())
+        val resultEvents = RewardResultEvents { error("Unexpected event") }
+        val rewards = RewardService(SummaryStore, LevelPolicySettings(), resultEvents)
         assertThatThrownBy { rewards.levelPolicy() }.hasMessage("REWARD_LEVEL_POLICY_UNCONFIGURED")
         val user = newId()
         val jwt =

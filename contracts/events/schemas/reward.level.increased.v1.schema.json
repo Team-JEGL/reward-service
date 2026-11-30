@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:reward-service:event:reward.level.increased.v1",
+  "title": "reward.level.increased.v1 — 레벨 상승",
+  "description": "누적 XP가 레벨 임계값을 넘음. 여러 단계 상승도 1건(previousLevel→newLevel, newLevel > previousLevel). 레벨 표·시작 레벨·최대 레벨은 D-B05. 하락(정정)은 D-B11 확정 후 별도 type.",
+  "x-topic": "reward.level.events",
+  "x-producer": "reward-service",
+  "x-consumers": [
+    "badge-service",
+    "notification-service",
+    "user-service"
+  ],
+  "x-partition-key": "/data/userId",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "reward.level.increased.v1"
+    },
+    "source": {
+      "const": "/reward-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^user-level/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:reward-service:event:reward.level.increased.v1"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "required": [
+    "causationid"
+  ],
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "userId",
+        "previousLevel",
+        "newLevel",
+        "totalExperience",
+        "levelPolicyVersion",
+        "triggeringLedgerEntryId",
+        "increasedAt"
+      ],
+      "properties": {
+        "userId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "previousLevel": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "newLevel": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "totalExperience": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "levelPolicyVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "산정에 사용한 레벨 표 버전"
+        },
+        "triggeringLedgerEntryId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "increasedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}

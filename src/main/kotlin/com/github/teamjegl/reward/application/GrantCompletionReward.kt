@@ -13,6 +13,7 @@ data class CompletionReward(
     val userId: UUID,
     val experience: Long,
     val points: Long,
+    val correlationId: UUID = eventId,
 )
 
 class CompletionRewardMismatch : RuntimeException("Challenge completion reward snapshot changed")
@@ -31,10 +32,7 @@ class GrantCompletionReward(
     @Transactional
     fun grant(event: CompletionReward) {
         if (!inbox.claim(event.eventId) || !inbox.claimCompletion(event)) return
-        if (event.experience > 0) {
-            rewards.levelPolicy()
-            grant(event, Change.XP_GRANT, event.experience)
-        }
+        if (event.experience > 0) grant(event, Change.XP_GRANT, event.experience)
         if (event.points > 0) grant(event, Change.POINT_CREDIT, event.points)
     }
 
@@ -43,7 +41,7 @@ class GrantCompletionReward(
         change: Change,
         amount: Long,
     ) {
-        rewards.apply(
+        val mutation =
             Mutation(
                 event.completionId,
                 "/challenge-service:${change.name}",
@@ -51,7 +49,10 @@ class GrantCompletionReward(
                 change,
                 amount,
                 Source("CHALLENGE_COMPLETION", event.completionId),
-            ),
-        )
+            )
+        when (change) {
+            Change.XP_GRANT -> rewards.applyCompletionExperience(mutation, event)
+            else -> rewards.apply(mutation)
+        }
     }
 }
