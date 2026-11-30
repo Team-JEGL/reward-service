@@ -41,11 +41,16 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
+@Suppress("TooManyFunctions")
 @SpringBootTest(
     properties = [
         "reward.level-policy.version=1",
         "reward.level-policy.levels[0].level=1",
         "reward.level-policy.levels[0].required-total-experience=0",
+        "reward.level-policy.levels[1].level=2",
+        "reward.level-policy.levels[1].required-total-experience=5",
+        "reward.level-policy.levels[2].level=3",
+        "reward.level-policy.levels[2].required-total-experience=10",
     ],
 )
 class RewardKafkaTest {
@@ -131,6 +136,7 @@ class RewardKafkaTest {
         assertThat(inboxCount(record)).isZero()
         assertThat(service.summary(user).totalExperience).isZero()
         assertThat(service.page(user, Asset.EXPERIENCE, null, 10).items).isEmpty()
+        assertThat(outboxCount(user.toString())).isZero()
         service.apply(Mutation(newId(), "setup", user, Change.POINT_DEBIT, 1, Source("TEST", newId())))
         send(record)
         await().atMost(Duration.ofSeconds(30)).untilAsserted {
@@ -148,6 +154,7 @@ class RewardKafkaTest {
         assertThat(service.summary(first.userId).pointBalance).isEqualTo(7)
         assertThat(service.page(first.userId, Asset.EXPERIENCE, null, 10).items).hasSize(1)
         assertThat(service.page(first.userId, Asset.POINT, null, 10).items).hasSize(1)
+        assertThat(outboxCount(first.userId.toString())).isEqualTo(2)
     }
 
     @Test
@@ -160,6 +167,71 @@ class RewardKafkaTest {
         assertThat(service.summary(first.userId).pointBalance).isEqualTo(winner.points)
         assertThat(service.page(first.userId, Asset.POINT, null, 10).items).hasSize(1)
     }
+
+    @Test
+    fun `publishes XP and one level increase with stable IDs on replay`() {
+        val user = newId().toString()
+        val correlation = newId().toString()
+        val completion =
+            completionRecord(userId = user) {
+                it.replaceFirst("{", """{"correlationid":"$correlation",""")
+            }
+        send(completion)
+        send(completion)
+        val events = resultRecords(user, 2).associateBy { it.topic() }
+        val level = events.getValue("reward.level.events")
+        val xp = events.getValue("reward.experience.events")
+        val cause =
+            RewardEventContract.json
+                .readTree(completion.value())
+                .path("id")
+                .asText()
+        val xpEvent =
+            RewardEventContract.verify(xp, "reward.experience.granted.v1", "experience-account", cause, correlation)
+        val levelEvent =
+            RewardEventContract.verify(level, "reward.level.increased.v1", "user-level", cause, correlation)
+        val levelData = levelEvent.path("data")
+        assertThat(levelData.path("previousLevel").asInt()).isEqualTo(1)
+        assertThat(levelData.path("newLevel").asInt()).isEqualTo(3)
+        assertThat(levelData.path("triggeringLedgerEntryId")).isEqualTo(xpEvent.path("data").path("ledgerEntryId"))
+        await().atMost(Duration.ofSeconds(15)).untilAsserted {
+            assertThat(outboxCount(user, publishedOnly = true)).isEqualTo(2)
+        }
+        assertThat(outboxCount(user)).isEqualTo(2)
+
+        db
+            .sql("UPDATE outbox_event SET published_at = NULL WHERE id = ?")
+            .param(UUID.fromString(levelEvent.path("id").asText()))
+            .update()
+        val publishedAgain = resultRecords(user, 3).filter { it.topic() == level.topic() }
+        assertThat(publishedAgain.map { it.value() }).containsExactly(level.value(), level.value())
+    }
+
+    private fun outboxCount(
+        user: String,
+        publishedOnly: Boolean = false,
+    ): Long {
+        val filter = if (publishedOnly) " AND published_at IS NOT NULL" else ""
+        return db
+            .sql("SELECT count(*) FROM outbox_event WHERE partition_key = ?$filter")
+            .param(user)
+            .query(Long::class.javaObjectType)
+            .single()
+    }
+
+    private fun resultRecords(
+        user: String,
+        count: Int,
+    ): List<ConsumerRecord<String, String>> =
+        consumer().use { consumer ->
+            val records = mutableListOf<ConsumerRecord<String, String>>()
+            consumer.subscribe(listOf("reward.experience.events", "reward.level.events"))
+            await().pollInSameThread().atMost(Duration.ofSeconds(30)).until {
+                records += consumer.poll(Duration.ofMillis(250)).filter { it.key() == user }
+                records.size >= count
+            }
+            records
+        }
 
     private fun concurrentGrants(vararg events: CompletionReward): List<Boolean> {
         val ready = CountDownLatch(events.size)
@@ -270,8 +342,7 @@ class RewardKafkaTest {
         return kafka.send(outbound).get(10, TimeUnit.SECONDS).recordMetadata
     }
 
-    private fun waitForDeadLetters(vararg records: ConsumerRecord<String, String>) {
-        val expected = records.map { it.value() }.toMutableSet()
+    private fun consumer(): KafkaConsumer<String, String> {
         val properties =
             mapOf(
                 "bootstrap.servers" to broker.bootstrapServers,
@@ -280,7 +351,12 @@ class RewardKafkaTest {
                 "key.deserializer" to "org.apache.kafka.common.serialization.StringDeserializer",
                 "value.deserializer" to "org.apache.kafka.common.serialization.StringDeserializer",
             )
-        KafkaConsumer<String, String>(properties).use { consumer ->
+        return KafkaConsumer(properties)
+    }
+
+    private fun waitForDeadLetters(vararg records: ConsumerRecord<String, String>) {
+        val expected = records.map { it.value() }.toMutableSet()
+        consumer().use { consumer ->
             consumer.subscribe(listOf(REWARD_DLT))
             await().pollInSameThread().atMost(Duration.ofSeconds(30)).until {
                 consumer.poll(Duration.ofMillis(250)).forEach { expected.remove(it.value()) }
@@ -296,7 +372,9 @@ class RewardKafkaTest {
             KafkaContainer(DockerImageName.parse("apache/kafka-native:4.1.0")).apply {
                 start()
                 Admin.create(mapOf("bootstrap.servers" to bootstrapServers)).use { admin ->
-                    val topics = listOf(CHALLENGE_TOPIC, REWARD_DLT).map { NewTopic(it, 3, 1) }
+                    val topics =
+                        listOf(CHALLENGE_TOPIC, REWARD_DLT, "reward.experience.events", "reward.level.events")
+                            .map { NewTopic(it, 3, 1) }
                     admin.createTopics(topics).all().get(15, TimeUnit.SECONDS)
                 }
             }

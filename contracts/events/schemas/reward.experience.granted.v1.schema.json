@@ -1,0 +1,124 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:reward-service:event:reward.experience.granted.v1",
+  "title": "reward.experience.granted.v1 — 경험치 지급됨",
+  "description": "XP 원장 항목 1건 기록. totalExperience는 반영 후 누적값(현재 값과 원장은 동일 트랜잭션). source.type이 이벤트 기인(CHALLENGE_COMPLETION)이면 causationid 필수.",
+  "x-topic": "reward.experience.events",
+  "x-producer": "reward-service",
+  "x-consumers": [
+    "user-service"
+  ],
+  "x-partition-key": "/data/userId",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "reward.experience.granted.v1"
+    },
+    "source": {
+      "const": "/reward-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^experience-account/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:reward-service:event:reward.experience.granted.v1"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "if": {
+    "properties": {
+      "data": {
+        "properties": {
+          "source": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "CHALLENGE_COMPLETION"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ]
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "causationid"
+    ]
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "ledgerEntryId",
+        "userId",
+        "amount",
+        "totalExperience",
+        "source",
+        "grantedAt"
+      ],
+      "properties": {
+        "ledgerEntryId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "userId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "amount": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "totalExperience": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source": {
+          "$ref": "#/$defs/rewardSource"
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "rewardSource": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "CHALLENGE_COMPLETION",
+            "ADMIN_GRANT"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}

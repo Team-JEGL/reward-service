@@ -21,11 +21,23 @@ import java.util.UUID
 class RewardService(
     private val store: RewardStore,
     settings: LevelPolicySettings,
+    private val resultEvents: RewardResultEvents,
 ) {
     private val policy: LevelPolicy? = settings.policy()
 
     @Transactional
-    fun apply(mutation: Mutation): LedgerEntry {
+    fun apply(mutation: Mutation): LedgerEntry = apply(mutation, null)
+
+    @Transactional
+    fun applyCompletionExperience(
+        mutation: Mutation,
+        completion: CompletionReward,
+    ): LedgerEntry = apply(mutation, completion)
+
+    private fun apply(
+        mutation: Mutation,
+        completion: CompletionReward?,
+    ): LedgerEntry {
         val previous = store.lockRequest(mutation)
         if (previous != null) {
             if (previous.mutation != mutation) throw RewardFailure("IDEMPOTENCY_KEY_MISMATCH")
@@ -34,7 +46,10 @@ class RewardService(
         val balance = store.lockAccount(mutation.userId, mutation.change.asset)
         val updated = add(balance, mutation.delta)
         if (updated < 0) throw RewardFailure("REWARD_POINT_INSUFFICIENT_BALANCE")
-        return LedgerEntry(newId(), mutation, updated, Instant.now().truncatedTo(ChronoUnit.MILLIS)).also(store::save)
+        val entry = LedgerEntry(newId(), mutation, updated, Instant.now().truncatedTo(ChronoUnit.MILLIS))
+        store.save(entry)
+        if (completion != null) resultEvents.record(completion, entry, balance, policy)
+        return entry
     }
 
     fun summary(userId: UUID): RewardSummary {

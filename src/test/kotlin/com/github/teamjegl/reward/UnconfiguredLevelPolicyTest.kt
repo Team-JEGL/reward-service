@@ -60,35 +60,19 @@ class UnconfiguredLevelPolicyTest
         }
 
         @Test
-        fun `enabled Kafka requires level policy at startup`() {
-            assertThatThrownBy { startApplication("reward.kafka.enabled=true").close() }
-                .hasRootCauseMessage("REWARD_LEVEL_POLICY_UNCONFIGURED")
-        }
-
-        @Test
-        fun `an XP completion requires configured level policy before any asset is credited`() {
+        fun `XP completion without a level policy only records the XP event`() {
             val userId = newId()
             val event = CompletionReward(newId(), newId(), userId, experience = 1, points = 1)
-            assertThatThrownBy { grants.grant(event) }.hasMessage("REWARD_LEVEL_POLICY_UNCONFIGURED")
-            assertThat(rewards.summary(userId).totalExperience).isZero()
-            assertThat(rewards.summary(userId).pointBalance).isZero()
-            val inbox = db.sql("SELECT count(*) FROM reward_inbox WHERE event_id = ?").param(event.eventId)
-            assertThat(inbox.query(Long::class.javaObjectType).single()).isZero()
-            val completion =
-                db.sql("SELECT count(*) FROM reward_completion WHERE completion_id = ?").param(event.completionId)
-            assertThat(completion.query(Long::class.javaObjectType).single()).isZero()
-
-            startApplication(
-                "reward.level-policy.version=1",
-                "reward.level-policy.levels[0].level=1",
-                "reward.level-policy.levels[0].required-total-experience=0",
-            ).use { configured ->
-                configured.getBean(GrantCompletionReward::class.java).grant(event)
-            }
-            assertThat(inbox.query(Long::class.javaObjectType).single()).isEqualTo(1)
-            assertThat(completion.query(Long::class.javaObjectType).single()).isEqualTo(1)
+            grants.grant(event)
             assertThat(rewards.summary(userId).totalExperience).isEqualTo(1)
             assertThat(rewards.summary(userId).pointBalance).isEqualTo(1)
+            val topics =
+                db
+                    .sql("SELECT topic FROM outbox_event WHERE partition_key = ?")
+                    .param(userId.toString())
+                    .query(String::class.java)
+                    .list()
+            assertThat(topics).containsExactly("reward.experience.events")
         }
 
         @Suppress("SpreadOperator")

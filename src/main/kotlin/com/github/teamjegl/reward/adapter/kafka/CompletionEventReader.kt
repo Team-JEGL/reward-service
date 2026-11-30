@@ -37,12 +37,14 @@ class CompletionEventReader(
         val data = envelope.path("data")
         verifyData(data)
         val amounts = rewardAmounts(data.path("rewards"))
+        val eventId = envelope.id("id")
         return CompletionReward(
-            envelope.id("id"),
+            eventId,
             data.id("completionId"),
             data.id("userId"),
             amounts.experience,
             amounts.points,
+            if (envelope.has("correlationid")) envelope.id("correlationid") else eventId,
         )
     }
 
