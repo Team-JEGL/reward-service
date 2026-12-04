@@ -22,19 +22,18 @@ internal object RewardEventContract {
         record: ConsumerRecord<String, String>,
         type: String,
         aggregate: String,
-        cause: String,
-        correlation: String,
+        cause: String?,
+        correlation: String?,
     ): JsonNode {
         val event = json.readTree(record.value())
         val eventSchema = schema(type)
         assertThat(record.topic()).isEqualTo(eventSchema.path("x-topic").asText())
         assertThat(factory.getSchema(eventSchema).validate(event)).isEmpty()
-        val data = event.path("data")
-        val user = data.path("userId").asText()
+        val key = event.at(eventSchema.path("x-partition-key").asText()).asText()
         assertThat(event.path("type").asText()).isEqualTo(type)
-        assertThat(event.path("subject").asText()).isEqualTo("$aggregate/$user")
-        assertThat(event.path("partitionkey").asText()).isEqualTo(user)
-        assertThat(record.key()).isEqualTo(user)
+        assertThat(event.path("subject").asText()).isEqualTo("$aggregate/$key")
+        assertThat(event.path("partitionkey").asText()).isEqualTo(key)
+        assertThat(record.key()).isEqualTo(key)
         assertThat(
             record
                 .headers()
@@ -42,10 +41,14 @@ internal object RewardEventContract {
                 .value()
                 .decodeToString(),
         ).isEqualTo("application/cloudevents+json")
-        assertThat(event.path("causationid").asText()).isEqualTo(cause)
-        assertThat(event.path("correlationid").asText()).isEqualTo(correlation)
+        assertThat(event.path("causationid").asText(null)).isEqualTo(cause)
+        assertThat(event.path("correlationid").asText(null)).isEqualTo(correlation)
         Instant.parse(event.path("time").asText())
         return event
+    }
+
+    fun verifyEnvelope110(event: JsonNode) {
+        assertThat(factory.getSchema(schema("cloudevent-envelope-1.1.0")).validate(event)).isEmpty()
     }
 
     fun verifyExamples(type: String) {
@@ -65,6 +68,7 @@ internal object RewardEventContract {
 class RewardEventContractTest {
     @Test
     fun `draft examples match their declared validity`() {
+        RewardEventContract.verifyExamples("badge.award.granted.v1")
         RewardEventContract.verifyExamples("reward.experience.granted.v1")
         RewardEventContract.verifyExamples("reward.level.increased.v1")
     }

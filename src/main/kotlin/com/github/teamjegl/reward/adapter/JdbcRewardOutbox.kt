@@ -21,7 +21,7 @@ class JdbcRewardOutbox(
                 """.trimIndent(),
             ).param("id", event.id)
             .param("topic", event.topic)
-            .param("key", event.userId.toString())
+            .param("key", event.partitionKey.toString())
             .param("payload", mapper.writeValueAsString(event.envelope))
             .param("createdAt", event.time.atOffset(ZoneOffset.UTC))
             .update()

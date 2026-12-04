@@ -10,9 +10,9 @@ import java.util.UUID
 data class RewardResultEvent(
     val id: UUID,
     val topic: String,
-    val userId: UUID,
+    val partitionKey: UUID,
     val time: Instant,
-    val envelope: Map<String, Any>,
+    val envelope: Map<String, Any?>,
 )
 
 fun interface RewardOutbox {
@@ -68,7 +68,7 @@ class RewardResultEvents(
         aggregate: String,
         action: String,
         subject: String,
-        data: Map<String, Any>,
+        data: Map<String, Any?>,
     ) {
         val id = newId()
         val userId = completion.userId
