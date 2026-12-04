@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:badge-service:event:badge.award.granted.v1",
+  "title": "badge.award.granted.v1 — 배지 지급됨",
+  "description": "배지 획득 이력 1건. tier는 등급 키(등급 명칭 미확정 D-B07, 등급 없는 배지는 null). source가 이벤트 기인이면 causationid 필수.",
+  "x-topic": "badge.award.events",
+  "x-producer": "badge-service",
+  "x-consumers": [
+    "user-service",
+    "notification-service"
+  ],
+  "x-partition-key": "/data/awardId",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "badge.award.granted.v1"
+    },
+    "source": {
+      "const": "/badge-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^award/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:badge-service:event:badge.award.granted.v1"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "if": {
+    "properties": {
+      "data": {
+        "properties": {
+          "source": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "CHALLENGE_COMPLETION",
+                  "LEVEL_INCREASE"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          }
+        },
+        "required": [
+          "source"
+        ]
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "causationid"
+    ]
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "awardId",
+        "badgeId",
+        "userId",
+        "tier",
+        "badgeVisibility",
+        "awardSequence",
+        "source",
+        "grantedAt"
+      ],
+      "properties": {
+        "awardId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "badgeId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "userId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "tier": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+        },
+        "badgeVisibility": {
+          "enum": [
+            "PUBLIC",
+            "HIDDEN"
+          ]
+        },
+        "awardSequence": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "같은 사용자·배지의 몇 번째 획득인지(중복 획득 허용 배지)"
+        },
+        "source": {
+          "$ref": "#/$defs/badgeSource"
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "badgeSource": {
+      "type": "object",
+      "required": [
+        "type",
+        "id"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "CHALLENGE_COMPLETION",
+            "LEVEL_INCREASE",
+            "ADMIN_GRANT"
+          ]
+        },
+        "id": {
+          "$ref": "#/$defs/uuidV7"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}

@@ -18,18 +18,26 @@ Phase 07의 XP·게임 재화 계정 및 원장 서비스입니다. Java 25, Kot
 
 Flyway V2는 양수 금액 및 지급·소비 유형 제약을 기존 원장에도 검증합니다. V1 원장에 정정 행(`XP_ADJUSTMENT` 또는 `POINT_ADJUSTMENT`)이 있으면 V2가 실패합니다. 이 경우 마이그레이션을 적용하기 전에 원장 정합성과 처리 방침을 확인해야 합니다.
 
-지급 결과 이벤트 발행, 관리자 조정, 음수 정정(D-B11), 보상 회수와 활동별 지급량, 레벨 표 값(D-B05), 운영 권한 매트릭스는 후속 범위입니다. 계정 상태 변경은 현재 JWT 만료 시 반영됩니다.
+관리자 조정, 음수 정정(D-B11), 보상 회수와 활동별 지급량, 레벨 표 값(D-B05), 운영 권한 매트릭스는 후속 범위입니다. 계정 상태 변경은 현재 JWT 만료 시 반영됩니다.
 
 `./gradlew --no-daemon build`는 Kafka 및 PostgreSQL Testcontainers, 서명 JWT 및 모의 JWKS 통합 테스트, Kover(80%), ktlint, detekt를 실행합니다. GitHub Actions에서 별도로 Git 이력의 시크릿을 스캔합니다.
 
 ## Kafka 챌린지 완료 보상
 
-`challenge.participation.events`에서 `challenge.participation.completed.v1`을 `reward-service` 그룹으로 소비합니다. CloudEvents 봉투와 참여 ID 키를 검사하고, 완료 시점의 보상 스냅샷에서 XP와 포인트를 종류별로 합산합니다. 소비자는 미지의 필드와 보상 종류를 건너뜁니다. 배지 지급은 배지 서비스의 책임입니다.
+`challenge.participation.events`에서 `challenge.participation.completed.v1`을 `reward-service` 그룹으로 소비합니다. CloudEvents 봉투와 참여 ID 키를 검사하고, 완료 시점의 보상 스냅샷에서 XP와 포인트를 종류별로 합산합니다. 소비자는 미지의 필드와 보상 종류를 건너뜁니다. 배지 지급은 별도 정책이 호출하는 reward 서비스 내부 모듈에서 처리합니다.
 
 Flyway V3의 inbox는 이벤트 ID로 재전달을 제거합니다. 완료 ID별로 정규화한 수령자·XP·포인트를 저장하여 재발행의 지급 내용이 바뀌면 거부합니다. 원장은 자산별 완료 ID로 지급을 한 번만 기록합니다. inbox, 잔액, 원장은 PostgreSQL 트랜잭션 하나에서 커밋하고 Kafka 오프셋은 처리 성공 뒤 커밋합니다.
 
 잘못된 이벤트는 즉시 DLT로 보내고, 처리 실패는 최초 시도 후 1초 간격으로 최대 두 번 재시도합니다. DLT는 공유 소스 토픽의 다른 소비자와 격리하기 위해 `challenge.participation.events.reward-service.dlt`를 사용합니다. DLT 발행이 확인된 뒤 원본 오프셋을 커밋합니다.
 
-`SPRING_KAFKA_BOOTSTRAP_SERVERS`로 브로커를 지정하고, 원본 및 DLT 토픽과 소비 그룹 권한을 미리 준비합니다. 발행 토픽 `reward.experience.events`, `reward.level.events`와 쓰기 권한도 미리 준비합니다. `REWARD_KAFKA_ENABLED=false`는 완료 이벤트 소비와 Outbox 발행을 중지합니다.
+`SPRING_KAFKA_BOOTSTRAP_SERVERS`로 브로커를 지정하고, 원본 및 DLT 토픽과 소비 그룹 권한을 미리 준비합니다. 발행 토픽 `reward.experience.events`, `reward.level.events`, `badge.award.events`와 쓰기 권한도 미리 준비합니다. `REWARD_KAFKA_ENABLED=false`는 완료 이벤트 소비와 Outbox 발행을 중지합니다.
 
 XP 지급은 원장과 같은 트랜잭션에 `reward.experience.granted.v1`을 기록합니다. 설정된 레벨 정책에서 레벨이 상승하면 `reward.level.increased.v1`을 한 건 더 기록합니다. Relay는 Kafka 확인 후 발행 완료를 기록합니다. 확인과 DB 커밋 사이에 장애가 발생하면 같은 CloudEvent ID로 재발행할 수 있습니다.
+
+## 배지 지급
+
+reward 내부의 `GrantBadge`에 결정된 배지와 수령자, 등급(없으면 `null`), 공개 여부, 지급 출처를 전달합니다. 호출자는 지급마다 UUIDv7 `awardId`를 정하고 재시도에는 같은 값을 사용합니다. 같은 지급 내용을 다시 제출하면 기록을 반환하고, 동일 ID의 지급 내용 변경은 거부합니다. 지급 이력과 Outbox 기록은 한 트랜잭션에서 커밋합니다. 별도 지급 ID의 획득 순번은 사용자·배지별로 증가합니다.
+
+`badge.award.events`는 `badge.award.granted.v1`의 기존 `/badge-service` 식별자와 스키마 URN을 사용합니다. Kafka 키는 지급 ID입니다. 챌린지 완료와 레벨 상승에서 비롯된 지급에는 원인 이벤트 ID가 필요합니다. 자동 지급 조건, 배지 정의와 등급 값, 중복 획득 허용 정책, 호출 지점은 제품 정책 결정에 따라 연동합니다.
+
+Flyway V5는 배지 지급 테이블을 추가합니다. 애플리케이션 롤백 시 지급 이력과 Outbox 데이터는 보존합니다.
