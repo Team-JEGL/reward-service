@@ -2,11 +2,18 @@ package com.github.teamjegl.reward
 
 import com.github.teamjegl.reward.adapter.kafka.CHALLENGE_TOPIC
 import com.github.teamjegl.reward.adapter.kafka.REWARD_DLT
+import com.github.teamjegl.reward.application.BADGE_AWARD_TOPIC
+import com.github.teamjegl.reward.application.BadgeGrantMismatch
 import com.github.teamjegl.reward.application.CompletionReward
 import com.github.teamjegl.reward.application.CompletionRewardMismatch
+import com.github.teamjegl.reward.application.GrantBadge
 import com.github.teamjegl.reward.application.GrantCompletionReward
 import com.github.teamjegl.reward.application.RewardService
 import com.github.teamjegl.reward.domain.Asset
+import com.github.teamjegl.reward.domain.BadgeAward
+import com.github.teamjegl.reward.domain.BadgeGrant
+import com.github.teamjegl.reward.domain.BadgeSourceType
+import com.github.teamjegl.reward.domain.BadgeVisibility
 import com.github.teamjegl.reward.domain.Change
 import com.github.teamjegl.reward.domain.Mutation
 import com.github.teamjegl.reward.domain.Source
@@ -24,6 +31,7 @@ import org.apache.kafka.common.config.ConfigResource
 import org.assertj.core.api.Assertions.assertThat
 import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -32,6 +40,7 @@ import org.springframework.kafka.listener.DefaultErrorHandler
 import org.springframework.kafka.listener.RetryListener
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.kafka.KafkaContainer
 import org.testcontainers.utility.DockerImageName
 import java.time.Duration
@@ -64,7 +73,13 @@ class RewardKafkaTest {
     private lateinit var grants: GrantCompletionReward
 
     @Autowired
+    private lateinit var badges: GrantBadge
+
+    @Autowired
     private lateinit var db: JdbcClient
+
+    @Autowired
+    private lateinit var transaction: TransactionTemplate
 
     @Autowired
     private lateinit var errorHandler: DefaultErrorHandler
@@ -207,6 +222,52 @@ class RewardKafkaTest {
         assertThat(publishedAgain.map { it.value() }).containsExactly(level.value(), level.value())
     }
 
+    @Test
+    fun `publishes one compatible badge event for repeated grants`() {
+        val request =
+            BadgeGrant(
+                awardId = newId(),
+                badgeId = newId(),
+                userId = newId(),
+                tier = null,
+                visibility = BadgeVisibility.PUBLIC,
+                sourceType = BadgeSourceType.ADMIN_GRANT,
+                sourceId = newId(),
+            )
+        val key = request.awardId.toString()
+        transaction.executeWithoutResult {
+            badges.grant(request)
+            it.setRollbackOnly()
+        }
+        assertThat(outboxCount(key)).isZero()
+        val executor = Executors.newFixedThreadPool(2)
+        val start = CountDownLatch(1)
+        try {
+            val grants =
+                List(2) {
+                    executor.submit<BadgeAward> {
+                        check(start.await(10, TimeUnit.SECONDS))
+                        badges.grant(request)
+                    }
+                }
+            start.countDown()
+            val awards = grants.map { it.get(10, TimeUnit.SECONDS) }
+            assertThat(awards).containsOnly(awards.first())
+        } finally {
+            executor.shutdownNow()
+        }
+        assertThrows<BadgeGrantMismatch> { badges.grant(request.copy(visibility = BadgeVisibility.HIDDEN)) }
+        assertThat(badges.grant(request.copy(awardId = newId())).sequence).isEqualTo(2)
+        val record = resultRecords(key, 1, listOf(BADGE_AWARD_TOPIC)).single()
+        val event = RewardEventContract.verify(record, "badge.award.granted.v1", "award", null, null)
+        RewardEventContract.verifyEnvelope110(event)
+        assertThat(event.at("/data/userId").asText()).isEqualTo(request.userId.toString())
+        assertThat(event.at("/data/badgeId").asText()).isEqualTo(request.badgeId.toString())
+        assertThat(event.at("/data/tier").isNull).isTrue()
+        assertThat(event.at("/data/awardSequence").asLong()).isEqualTo(1)
+        assertThat(outboxCount(key)).isEqualTo(1)
+    }
+
     private fun outboxCount(
         user: String,
         publishedOnly: Boolean = false,
@@ -222,10 +283,11 @@ class RewardKafkaTest {
     private fun resultRecords(
         user: String,
         count: Int,
+        topics: List<String> = listOf("reward.experience.events", "reward.level.events"),
     ): List<ConsumerRecord<String, String>> =
         consumer().use { consumer ->
             val records = mutableListOf<ConsumerRecord<String, String>>()
-            consumer.subscribe(listOf("reward.experience.events", "reward.level.events"))
+            consumer.subscribe(topics)
             await().pollInSameThread().atMost(Duration.ofSeconds(30)).until {
                 records += consumer.poll(Duration.ofMillis(250)).filter { it.key() == user }
                 records.size >= count
@@ -373,8 +435,13 @@ class RewardKafkaTest {
                 start()
                 Admin.create(mapOf("bootstrap.servers" to bootstrapServers)).use { admin ->
                     val topics =
-                        listOf(CHALLENGE_TOPIC, REWARD_DLT, "reward.experience.events", "reward.level.events")
-                            .map { NewTopic(it, 3, 1) }
+                        listOf(
+                            CHALLENGE_TOPIC,
+                            REWARD_DLT,
+                            "reward.experience.events",
+                            "reward.level.events",
+                            BADGE_AWARD_TOPIC,
+                        ).map { NewTopic(it, 3, 1) }
                     admin.createTopics(topics).all().get(15, TimeUnit.SECONDS)
                 }
             }

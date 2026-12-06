@@ -1,0 +1,24 @@
+{
+  "specversion": "1.0",
+  "id": "01a22161-fe80-7000-8000-0000000ee009",
+  "source": "/badge-service",
+  "type": "badge.award.granted.v1",
+  "subject": "award/01a22161-fe80-7000-8000-00000000b101",
+  "time": "2026-11-28T10:00:03Z",
+  "datacontenttype": "application/json",
+  "dataschema": "urn:team-jegl:contracts:badge-service:event:badge.award.granted.v1",
+  "partitionkey": "01a22161-fe80-7000-8000-00000000b101",
+  "data": {
+    "awardId": "01a22161-fe80-7000-8000-00000000b101",
+    "badgeId": "01a22161-fe80-7000-8000-00000000b001",
+    "userId": "01a22161-fe80-7000-8000-00000000a001",
+    "tier": null,
+    "badgeVisibility": "PUBLIC",
+    "awardSequence": 1,
+    "source": {
+      "type": "ADMIN_GRANT",
+      "id": "01a22161-fe80-7000-8000-000000000a0d"
+    },
+    "grantedAt": "2026-11-28T10:00:03Z"
+  }
+}
