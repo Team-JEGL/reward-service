@@ -48,9 +48,15 @@ class BadgeAwardMigrationTest {
         dataSource: DataSource,
         target: String,
     ) {
-        val flyway = Flyway.configure().dataSource(dataSource).target(target).load()
+        val flyway =
+            Flyway
+                .configure()
+                .dataSource(dataSource)
+                .target(target)
+                .load()
         flyway.migrate()
-        assertThat(flyway.info().current().version.version).isEqualTo(target)
+        val currentVersion = flyway.info().current().version
+        assertThat(currentVersion.version).isEqualTo(target)
     }
 
     private fun seedRepeatedAwards(jdbc: JdbcTemplate): UUID {
