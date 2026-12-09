@@ -357,7 +357,7 @@ class RewardKafkaTest {
         db
             .sql("INSERT INTO badge_definition (id, max_award_count) VALUES (?, ?)")
             .param(badge)
-            .param(limit, Types.INTEGER)
+            .param(2, limit, Types.INTEGER)
             .update()
     }
 
