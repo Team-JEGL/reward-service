@@ -326,8 +326,8 @@ class RewardKafkaTest {
                     it.replace(""""completionSequence":1""", """"completionSequence":$sequence""")
                 }
             }
-        records.forEach(::send)
         send(records.first())
+        records.forEach(::send)
 
         await().atMost(Duration.ofSeconds(30)).untilAsserted {
             assertThat(inboxCount(records.last())).isEqualTo(1)
