@@ -117,7 +117,13 @@ class RewardKafkaTest {
         val user = newId().toString()
         val completion = newId().toString()
         val first = completionRecord(userId = user, completionId = completion, rewards = "[]")
-        val changed = completionRecord(participationId = first.key(), userId = user, completionId = completion)
+        val changed =
+            completionRecord(
+                participationId = first.key(),
+                userId = user,
+                completionId = completion,
+                rewards = """[{"kind":"POINT","amount":9}]""",
+            )
         send(first)
         send(changed)
         waitForDeadLetters(changed)
@@ -221,6 +227,91 @@ class RewardKafkaTest {
         val publishedAgain = resultRecords(user, 3).filter { it.topic() == level.topic() }
         assertThat(publishedAgain.map { it.value() }).containsExactly(level.value(), level.value())
     }
+
+    @Test
+    fun `completion publishes one badge event across redeliveries and different completions`() {
+        val user = newId()
+        val badge = newId()
+        val completion = newId()
+        val correlation = newId()
+        val rewards = """[{"kind":"BADGE","badgeId":"$badge"}]"""
+        val first =
+            completionRecord(userId = "$user", completionId = "$completion", rewards = rewards) {
+                it.replaceFirst("{", """{"correlationid":"$correlation",""")
+            }
+        val republished = completionRecord(first.key(), "$user", "$completion", rewards = rewards)
+        val next = completionRecord(first.key(), "$user", rewards = rewards)
+        send(first)
+        send(first)
+        send(republished)
+        send(next)
+        await().atMost(Duration.ofSeconds(30)).untilAsserted {
+            assertThat(inboxCount(republished)).isEqualTo(1)
+            assertThat(inboxCount(next)).isEqualTo(1)
+        }
+        val awards = challengeAwards(user, badge)
+        assertThat(awards).hasSize(1)
+        val key = awards.single().toString()
+        val record = resultRecords(key, 1, listOf(BADGE_AWARD_TOPIC)).single()
+        val cause =
+            RewardEventContract.json
+                .readTree(first.value())
+                .path("id")
+                .asText()
+        val event = RewardEventContract.verify(record, "badge.award.granted.v1", "award", cause, "$correlation")
+        RewardEventContract.verifyEnvelope110(event)
+        assertThat(event.at("/data/userId").asText()).isEqualTo("$user")
+        assertThat(event.at("/data/badgeId").asText()).isEqualTo("$badge")
+        assertThat(event.at("/data/tier").isNull).isTrue()
+        assertThat(event.at("/data/badgeVisibility").asText()).isEqualTo("PUBLIC")
+        assertThat(event.at("/data/awardSequence").asLong()).isEqualTo(1)
+        assertThat(event.at("/data/source/type").asText()).isEqualTo("CHALLENGE_COMPLETION")
+        assertThat(event.at("/data/source/id").asText()).isEqualTo("$completion")
+        assertThat(outboxCount(key)).isEqualTo(1)
+    }
+
+    @Test
+    fun `concurrent completions award a badge only once and changed snapshots are rejected`() {
+        val badge = newId()
+        val first = CompletionReward(newId(), newId(), newId(), experience = 0, points = 0, badgeIds = setOf(badge))
+        val second = first.copy(eventId = newId(), completionId = newId())
+        assertThat(concurrentGrants(first, second)).containsOnly(true)
+        val award = challengeAwards(first.userId, badge).single()
+        assertThat(outboxCount(award.toString())).isEqualTo(1)
+        val changed = first.copy(eventId = newId(), badgeIds = setOf(newId()))
+        assertThrows<CompletionRewardMismatch> { grants.grant(changed) }
+        assertThat(challengeAwards(first.userId, changed.badgeIds.single())).isEmpty()
+    }
+
+    @Test
+    fun `republished legacy completion does not award a badge retroactively`() {
+        val badge = newId()
+        val event = CompletionReward(newId(), newId(), newId(), experience = 0, points = 0, badgeIds = setOf(badge))
+        db
+            .sql("INSERT INTO reward_completion (completion_id, user_id, experience, points) VALUES (?, ?, 0, 0)")
+            .param(event.completionId)
+            .param(event.userId)
+            .update()
+
+        grants.grant(event)
+
+        assertThat(challengeAwards(event.userId, badge)).isEmpty()
+    }
+
+    private fun challengeAwards(
+        user: UUID,
+        badge: UUID,
+    ): List<UUID> =
+        db
+            .sql(
+                """
+                SELECT id FROM badge_award
+                WHERE user_id = ? AND badge_id = ? AND source_type = 'CHALLENGE_COMPLETION'
+                """.trimIndent(),
+            ).param(user)
+            .param(badge)
+            .query(UUID::class.java)
+            .list()
 
     @Test
     fun `publishes one compatible badge event for repeated grants`() {

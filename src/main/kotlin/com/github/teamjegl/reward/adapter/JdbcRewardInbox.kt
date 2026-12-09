@@ -18,17 +18,19 @@ class JdbcRewardInbox(
             .update() == 1
 
     override fun claimCompletion(event: CompletionReward): Boolean {
+        val badgeIds = event.badgeIds.sorted().joinToString(",", "{", "}")
         val inserted =
             db
                 .sql(
                     """
-                    INSERT INTO reward_completion (completion_id, user_id, experience, points)
-                    VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING
+                    INSERT INTO reward_completion (completion_id, user_id, experience, points, badge_ids)
+                    VALUES (?, ?, ?, ?, CAST(? AS uuid[])) ON CONFLICT DO NOTHING
                     """.trimIndent(),
                 ).param(event.completionId)
                 .param(event.userId)
                 .param(event.experience)
                 .param(event.points)
+                .param(badgeIds)
                 .update()
         if (inserted == 1) return true
 
@@ -38,11 +40,13 @@ class JdbcRewardInbox(
                 .sql(
                     """
                     SELECT user_id = ? AND experience = ? AND points = ?
+                        AND (badge_ids IS NULL OR badge_ids = CAST(? AS uuid[]))
                     FROM reward_completion WHERE completion_id = ?
                     """.trimIndent(),
                 ).param(event.userId)
                 .param(event.experience)
                 .param(event.points)
+                .param(badgeIds)
                 .param(event.completionId)
                 .query(Boolean::class.javaObjectType)
                 .single()

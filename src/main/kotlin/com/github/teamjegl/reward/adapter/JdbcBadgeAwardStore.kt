@@ -16,7 +16,15 @@ import java.util.UUID
 class JdbcBadgeAwardStore(
     private val db: JdbcClient,
 ) : BadgeAwardStore {
-    override fun insert(grant: BadgeGrant): BadgeAward? {
+    override fun insert(grant: BadgeGrant): BadgeAward? = insert(grant, "(id)")
+
+    override fun insertChallengeAward(grant: BadgeGrant): BadgeAward? =
+        insert(grant, "(user_id, badge_id) WHERE source_type = 'CHALLENGE_COMPLETION'")
+
+    private fun insert(
+        grant: BadgeGrant,
+        conflictTarget: String,
+    ): BadgeAward? {
         // Serialize sequence allocation for one user and badge until the award and outbox commit.
         db
             .sql("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
@@ -32,7 +40,7 @@ class JdbcBadgeAwardStore(
                 VALUES (:id, :badge, :user, :tier, :visibility, :sourceType, :source,
                     (SELECT COALESCE(MAX(award_sequence), 0) + 1 FROM badge_award
                      WHERE user_id = :user AND badge_id = :badge), clock_timestamp())
-                ON CONFLICT (id) DO NOTHING
+                ON CONFLICT $conflictTarget DO NOTHING
                 RETURNING *
                 """.trimIndent(),
             ).param("id", grant.awardId)

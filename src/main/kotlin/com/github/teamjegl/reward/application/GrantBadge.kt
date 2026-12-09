@@ -3,6 +3,7 @@ package com.github.teamjegl.reward.application
 import com.github.teamjegl.reward.domain.BadgeAward
 import com.github.teamjegl.reward.domain.BadgeGrant
 import com.github.teamjegl.reward.domain.BadgeSourceType
+import com.github.teamjegl.reward.domain.BadgeVisibility
 import com.github.teamjegl.reward.domain.newId
 import com.github.teamjegl.reward.domain.requireUuidV7
 import org.springframework.stereotype.Service
@@ -14,6 +15,8 @@ private const val BADGE_AWARD_TYPE = "badge.award.granted.v1"
 
 interface BadgeAwardStore {
     fun insert(grant: BadgeGrant): BadgeAward?
+
+    fun insertChallengeAward(grant: BadgeGrant): BadgeAward?
 
     fun get(awardId: UUID): BadgeAward
 }
@@ -42,6 +45,36 @@ class GrantBadge(
             return existing
         }
 
+        publish(award, causationId, correlationId)
+        return award
+    }
+
+    @Transactional
+    fun grantChallengeCompletion(
+        event: CompletionReward,
+        badgeId: UUID,
+    ) {
+        val request =
+            BadgeGrant(
+                newId(),
+                badgeId,
+                event.userId,
+                tier = null,
+                visibility = BadgeVisibility.PUBLIC,
+                sourceType = BadgeSourceType.CHALLENGE_COMPLETION,
+                sourceId = event.completionId,
+            )
+        requireUuidV7(event.eventId)
+        requireUuidV7(event.correlationId)
+        store.insertChallengeAward(request)?.let { publish(it, event.eventId, event.correlationId) }
+    }
+
+    private fun publish(
+        award: BadgeAward,
+        causationId: UUID?,
+        correlationId: UUID?,
+    ) {
+        val request = award.grant
         val eventId = newId()
         val time = award.grantedAt.toString()
         val envelope =
@@ -72,6 +105,5 @@ class GrantBadge(
                 )
             }
         outbox.append(RewardResultEvent(eventId, BADGE_AWARD_TOPIC, request.awardId, award.grantedAt, envelope))
-        return award
     }
 }
