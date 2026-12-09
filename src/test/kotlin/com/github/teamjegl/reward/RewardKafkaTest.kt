@@ -310,7 +310,7 @@ class RewardKafkaTest {
                 """.trimIndent(),
             ).param(user)
             .param(badge)
-            .query(UUID::class.java)
+            .query { row, _ -> requireNotNull(row.getObject("id", UUID::class.java)) }
             .list()
 
     @Test
