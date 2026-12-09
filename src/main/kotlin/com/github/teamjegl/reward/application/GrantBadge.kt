@@ -16,9 +16,7 @@ private const val BADGE_AWARD_TYPE = "badge.award.granted.v1"
 interface BadgeAwardStore {
     fun insert(grant: BadgeGrant): BadgeAward?
 
-    fun insertChallengeAward(grant: BadgeGrant): BadgeAward?
-
-    fun get(awardId: UUID): BadgeAward
+    fun find(awardId: UUID): BadgeAward?
 }
 
 class BadgeGrantMismatch : RuntimeException("Badge grant changed for an existing award ID")
@@ -34,14 +32,14 @@ class GrantBadge(
         request: BadgeGrant,
         causationId: UUID? = null,
         correlationId: UUID? = null,
-    ): BadgeAward {
+    ): BadgeAward? {
         require(request.sourceType == BadgeSourceType.ADMIN_GRANT || causationId != null)
         causationId?.let(::requireUuidV7)
         correlationId?.let(::requireUuidV7)
         val award = store.insert(request)
         if (award == null) {
-            val existing = store.get(request.awardId)
-            if (existing.grant != request) throw BadgeGrantMismatch()
+            val existing = store.find(request.awardId)
+            if (existing != null && existing.grant != request) throw BadgeGrantMismatch()
             return existing
         }
 
@@ -64,9 +62,7 @@ class GrantBadge(
                 sourceType = BadgeSourceType.CHALLENGE_COMPLETION,
                 sourceId = event.completionId,
             )
-        requireUuidV7(event.eventId)
-        requireUuidV7(event.correlationId)
-        store.insertChallengeAward(request)?.let { publish(it, event.eventId, event.correlationId) }
+        grant(request, event.eventId, event.correlationId)
     }
 
     private fun publish(

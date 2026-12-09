@@ -16,31 +16,34 @@ import java.util.UUID
 class JdbcBadgeAwardStore(
     private val db: JdbcClient,
 ) : BadgeAwardStore {
-    override fun insert(grant: BadgeGrant): BadgeAward? = insert(grant, "(id)")
-
-    override fun insertChallengeAward(grant: BadgeGrant): BadgeAward? =
-        insert(grant, "(user_id, badge_id) WHERE source_type = 'CHALLENGE_COMPLETION'")
-
-    private fun insert(
-        grant: BadgeGrant,
-        conflictTarget: String,
-    ): BadgeAward? {
-        // Serialize sequence allocation for one user and badge until the award and outbox commit.
+    override fun insert(grant: BadgeGrant): BadgeAward? {
+        // Keep the limit check and sequence allocation serialized until the award and outbox commit.
         db
             .sql("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))")
             .param("key", "badge-award:${grant.userId}:${grant.badgeId}")
             .query { _, _ -> Unit }
             .single()
 
+        db
+            .sql("INSERT INTO badge_definition (id) VALUES (?) ON CONFLICT (id) DO NOTHING")
+            .param(grant.badgeId)
+            .update()
+
         return db
             .sql(
                 """
                 INSERT INTO badge_award (id, badge_id, user_id, tier, visibility, source_type, source_id,
                     award_sequence, granted_at)
-                VALUES (:id, :badge, :user, :tier, :visibility, :sourceType, :source,
-                    (SELECT COALESCE(MAX(award_sequence), 0) + 1 FROM badge_award
-                     WHERE user_id = :user AND badge_id = :badge), clock_timestamp())
-                ON CONFLICT $conflictTarget DO NOTHING
+                SELECT :id, :badge, :user, :tier, :visibility, :sourceType, :source,
+                    history.last_sequence + 1, clock_timestamp()
+                FROM badge_definition AS definition
+                CROSS JOIN (
+                    SELECT count(*) AS award_count, COALESCE(MAX(award_sequence), 0) AS last_sequence
+                    FROM badge_award WHERE user_id = :user AND badge_id = :badge
+                ) AS history
+                WHERE definition.id = :badge
+                    AND (definition.max_award_count IS NULL OR history.award_count < definition.max_award_count)
+                ON CONFLICT (id) DO NOTHING
                 RETURNING *
                 """.trimIndent(),
             ).param("id", grant.awardId)
@@ -55,12 +58,13 @@ class JdbcBadgeAwardStore(
             .orElse(null)
     }
 
-    override fun get(awardId: UUID): BadgeAward =
+    override fun find(awardId: UUID): BadgeAward? =
         db
             .sql("SELECT * FROM badge_award WHERE id = :id")
             .param("id", awardId)
             .query { row, _ -> award(row) }
-            .single()
+            .optional()
+            .orElse(null)
 
     private fun award(row: ResultSet): BadgeAward =
         BadgeAward(

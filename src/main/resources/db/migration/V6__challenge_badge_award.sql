@@ -1,6 +1,12 @@
+SET LOCAL lock_timeout = '5s';
+
 -- Previously processed completions had no stored badge snapshot.
 ALTER TABLE reward_completion ADD COLUMN badge_ids uuid[];
 
-CREATE UNIQUE INDEX badge_award_challenge_user_badge_uidx
-    ON badge_award (user_id, badge_id)
-    WHERE source_type = 'CHALLENGE_COMPLETION';
+CREATE TABLE badge_definition (
+    id UUID PRIMARY KEY,
+    max_award_count INTEGER DEFAULT 1 CHECK (max_award_count > 0)
+);
+
+INSERT INTO badge_definition (id)
+SELECT DISTINCT badge_id FROM badge_award;
