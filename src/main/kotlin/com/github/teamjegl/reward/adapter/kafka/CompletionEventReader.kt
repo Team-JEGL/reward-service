@@ -36,15 +36,16 @@ class CompletionEventReader(
         verifyEnvelope(envelope, record)
         val data = envelope.path("data")
         verifyData(data)
-        val amounts = rewardAmounts(data.path("rewards"))
+        val snapshot = rewardSnapshot(data.path("rewards"))
         val eventId = envelope.id("id")
         return CompletionReward(
             eventId,
             data.id("completionId"),
             data.id("userId"),
-            amounts.experience,
-            amounts.points,
+            snapshot.experience,
+            snapshot.points,
             if (envelope.has("correlationid")) envelope.id("correlationid") else eventId,
+            snapshot.badgeIds,
         )
     }
 
@@ -80,10 +81,11 @@ class CompletionEventReader(
         data.utc("completedAt")
     }
 
-    private fun rewardAmounts(rewards: JsonNode): Amounts {
+    private fun rewardSnapshot(rewards: JsonNode): RewardSnapshot {
         checkEvent(rewards.isArray && rewards.size() <= MAX_REWARDS)
         var experience = 0L
         var points = 0L
+        val badgeIds = mutableSetOf<UUID>()
         for (reward in rewards) {
             when (reward.text("kind")) {
                 "EXPERIENCE" -> {
@@ -95,11 +97,11 @@ class CompletionEventReader(
                 }
 
                 "BADGE" -> {
-                    reward.id("badgeId")
+                    badgeIds += reward.id("badgeId")
                 }
             }
         }
-        return Amounts(experience, points)
+        return RewardSnapshot(experience, points, badgeIds)
     }
 
     private fun parse(value: String?): JsonNode =
@@ -151,8 +153,9 @@ class CompletionEventReader(
         if (!condition) throw InvalidCompletionEvent()
     }
 
-    private data class Amounts(
+    private data class RewardSnapshot(
         val experience: Long,
         val points: Long,
+        val badgeIds: Set<UUID>,
     )
 }

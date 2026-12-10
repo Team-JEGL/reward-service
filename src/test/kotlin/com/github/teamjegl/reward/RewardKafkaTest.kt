@@ -32,6 +32,9 @@ import org.assertj.core.api.Assertions.assertThat
 import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.NullSource
+import org.junit.jupiter.params.provider.ValueSource
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -43,6 +46,7 @@ import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.support.TransactionTemplate
 import org.testcontainers.kafka.KafkaContainer
 import org.testcontainers.utility.DockerImageName
+import java.sql.Types
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -117,7 +121,13 @@ class RewardKafkaTest {
         val user = newId().toString()
         val completion = newId().toString()
         val first = completionRecord(userId = user, completionId = completion, rewards = "[]")
-        val changed = completionRecord(participationId = first.key(), userId = user, completionId = completion)
+        val changed =
+            completionRecord(
+                participationId = first.key(),
+                userId = user,
+                completionId = completion,
+                rewards = """[{"kind":"POINT","amount":9}]""",
+            )
         send(first)
         send(changed)
         waitForDeadLetters(changed)
@@ -223,6 +233,150 @@ class RewardKafkaTest {
     }
 
     @Test
+    fun `completion publishes one badge event across redeliveries and different completions`() {
+        val user = newId()
+        val badge = newId()
+        val completion = newId()
+        val correlation = newId()
+        val rewards = """[{"kind":"BADGE","badgeId":"$badge"}]"""
+        val first =
+            completionRecord(userId = "$user", completionId = "$completion", rewards = rewards) {
+                it.replaceFirst("{", """{"correlationid":"$correlation",""")
+            }
+        val republished = completionRecord(first.key(), "$user", "$completion", rewards = rewards)
+        val next =
+            completionRecord(
+                first.key(),
+                "$user",
+                rewards = """[{"kind":"BADGE","badgeId":"$badge"},
+                    {"kind":"EXPERIENCE","amount":5},{"kind":"POINT","amount":7}]""",
+            )
+        send(first)
+        send(first)
+        send(republished)
+        send(next)
+        await().atMost(Duration.ofSeconds(30)).untilAsserted {
+            assertThat(inboxCount(republished)).isEqualTo(1)
+            assertThat(inboxCount(next)).isEqualTo(1)
+        }
+        assertThat(service.summary(user).totalExperience).isEqualTo(5)
+        assertThat(service.summary(user).pointBalance).isEqualTo(7)
+        val awards = challengeAwards(user, badge)
+        assertThat(awards).hasSize(1)
+        val key = awards.single().toString()
+        val record = resultRecords(key, 1, listOf(BADGE_AWARD_TOPIC)).single()
+        val cause =
+            RewardEventContract.json
+                .readTree(first.value())
+                .path("id")
+                .asText()
+        val event = RewardEventContract.verify(record, "badge.award.granted.v1", "award", cause, "$correlation")
+        RewardEventContract.verifyEnvelope110(event)
+        assertThat(event.at("/data/userId").asText()).isEqualTo("$user")
+        assertThat(event.at("/data/badgeId").asText()).isEqualTo("$badge")
+        assertThat(event.at("/data/tier").isNull).isTrue()
+        assertThat(event.at("/data/badgeVisibility").asText()).isEqualTo("PUBLIC")
+        assertThat(event.at("/data/awardSequence").asLong()).isEqualTo(1)
+        assertThat(event.at("/data/source/type").asText()).isEqualTo("CHALLENGE_COMPLETION")
+        assertThat(event.at("/data/source/id").asText()).isEqualTo("$completion")
+        assertThat(outboxCount(key)).isEqualTo(1)
+    }
+
+    @Test
+    fun `concurrent completions respect the badge limit and changed snapshots are rejected`() {
+        val badge = newId()
+        val first = CompletionReward(newId(), newId(), newId(), experience = 0, points = 0, badgeIds = setOf(badge))
+        defineBadge(badge, 2)
+        val second = first.copy(eventId = newId(), completionId = newId())
+        val third = first.copy(eventId = newId(), completionId = newId())
+        assertThat(concurrentGrants(first, second, third)).containsOnly(true)
+        val awards = challengeAwards(first.userId, badge)
+        assertThat(awards).hasSize(2).allSatisfy { assertThat(outboxCount(it.toString())).isEqualTo(1) }
+        val changed = first.copy(eventId = newId(), badgeIds = setOf(newId()))
+        assertThrows<CompletionRewardMismatch> { grants.grant(changed) }
+        assertThat(challengeAwards(first.userId, changed.badgeIds.single())).isEmpty()
+    }
+
+    @Test
+    fun `republished legacy completion does not award a badge retroactively`() {
+        val badge = newId()
+        val event = CompletionReward(newId(), newId(), newId(), experience = 0, points = 0, badgeIds = setOf(badge))
+        db
+            .sql("INSERT INTO reward_completion (completion_id, user_id, experience, points) VALUES (?, ?, 0, 0)")
+            .param(event.completionId)
+            .param(event.userId)
+            .update()
+
+        grants.grant(event)
+
+        assertThat(challengeAwards(event.userId, badge)).isEmpty()
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(ints = [1, 2])
+    fun `repeat completions award within the configured limit`(limit: Int?) {
+        val user = newId()
+        val badge = newId()
+        val participation = newId()
+        defineBadge(badge, limit)
+        val records =
+            (1..3).map { sequence ->
+                completionRecord("$participation", "$user", rewards = """[{"kind":"BADGE","badgeId":"$badge"}]""") {
+                    it.replace(""""completionSequence":1""", """"completionSequence":$sequence""")
+                }
+            }
+        send(records.first())
+        records.forEach(::send)
+
+        await().atMost(Duration.ofSeconds(30)).untilAsserted {
+            assertThat(inboxCount(records.last())).isEqualTo(1)
+        }
+        val awards = challengeAwards(user, badge)
+        assertThat(awards).hasSize(limit ?: 3).allSatisfy { assertThat(outboxCount(it.toString())).isEqualTo(1) }
+    }
+
+    @Test
+    fun `admin awards count toward the challenge limit`() {
+        val user = newId()
+        val badge = newId()
+        val admin = BadgeGrant(newId(), badge, user, null, BadgeVisibility.PUBLIC, BadgeSourceType.ADMIN_GRANT, newId())
+        assertThat(badges.grant(admin)).isNotNull()
+        grants.grant(CompletionReward(newId(), newId(), user, experience = 0, points = 0, badgeIds = setOf(badge)))
+
+        assertThat(challengeAwards(user, badge)).isEmpty()
+        assertThat(badges.grant(admin.copy(awardId = newId()))).isNull()
+        assertThat(badges.grant(admin)?.grant).isEqualTo(admin)
+        assertThat(outboxCount(admin.awardId.toString())).isEqualTo(1)
+    }
+
+    private fun defineBadge(
+        badge: UUID,
+        limit: Int?,
+    ) {
+        db
+            .sql("INSERT INTO badge_definition (id, max_award_count) VALUES (?, ?)")
+            .param(badge)
+            .param(2, limit, Types.INTEGER)
+            .update()
+    }
+
+    private fun challengeAwards(
+        user: UUID,
+        badge: UUID,
+    ): List<UUID> =
+        db
+            .sql(
+                """
+                SELECT id FROM badge_award
+                WHERE user_id = ? AND badge_id = ? AND source_type = 'CHALLENGE_COMPLETION'
+                """.trimIndent(),
+            ).param(user)
+            .param(badge)
+            .query { row, _ -> requireNotNull(row.getObject("id", UUID::class.java)) }
+            .list()
+
+    @Test
     fun `publishes one compatible badge event for repeated grants`() {
         val request =
             BadgeGrant(
@@ -234,6 +388,7 @@ class RewardKafkaTest {
                 sourceType = BadgeSourceType.ADMIN_GRANT,
                 sourceId = newId(),
             )
+        defineBadge(request.badgeId, null)
         val key = request.awardId.toString()
         transaction.executeWithoutResult {
             badges.grant(request)
@@ -245,19 +400,21 @@ class RewardKafkaTest {
         try {
             val grants =
                 List(2) {
-                    executor.submit<BadgeAward> {
+                    executor.submit<BadgeAward?> {
                         check(start.await(10, TimeUnit.SECONDS))
                         badges.grant(request)
                     }
                 }
             start.countDown()
             val awards = grants.map { it.get(10, TimeUnit.SECONDS) }
+            assertThat(awards.first()).isNotNull()
             assertThat(awards).containsOnly(awards.first())
         } finally {
             executor.shutdownNow()
         }
         assertThrows<BadgeGrantMismatch> { badges.grant(request.copy(visibility = BadgeVisibility.HIDDEN)) }
-        assertThat(badges.grant(request.copy(awardId = newId())).sequence).isEqualTo(2)
+        assertThrows<BadgeGrantMismatch> { badges.grant(request.copy(userId = newId())) }
+        assertThat(badges.grant(request.copy(awardId = newId()))?.sequence).isEqualTo(2)
         val record = resultRecords(key, 1, listOf(BADGE_AWARD_TOPIC)).single()
         val event = RewardEventContract.verify(record, "badge.award.granted.v1", "award", null, null)
         RewardEventContract.verifyEnvelope110(event)

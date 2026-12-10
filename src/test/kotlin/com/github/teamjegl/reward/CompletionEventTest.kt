@@ -20,6 +20,18 @@ class CompletionEventTest {
     }
 
     @Test
+    fun `reads distinct badge IDs from the completion snapshot`() {
+        val badge = newId()
+        val other = newId()
+        val rewards =
+            listOf(badge, other, badge).joinToString(",", "[", "]") {
+                """{"kind":"BADGE","badgeId":"$it"}"""
+            }
+
+        assertThat(reader.read(completionRecord(rewards = rewards))!!.badgeIds).containsExactlyInAnyOrder(badge, other)
+    }
+
+    @Test
     fun `ignores unrelated event types`() {
         val record = completionRecord(transform = { it.replace(COMPLETED, "challenge.participation.joined.v1") })
         assertThat(reader.read(record)).isNull()
