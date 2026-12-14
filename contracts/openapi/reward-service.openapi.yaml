@@ -65,6 +65,52 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/titles:
+    get:
+      operationId: listTitleDefinitions
+      summary: 공개 칭호 정의 목록 (비로그인 허용)
+      description: ACTIVE 상태인 정의를 titleId 오름차순으로 반환한다. 커서가 가리키는 정의가 INACTIVE로 바뀌어도 그 ID 이후부터 조회한다. 유효하지 않은 토큰을 제출하면 401을 반환한다.
+      security:
+        - {}
+        - platformOidc: []
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 공개 칭호 정의 페이지
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TitleDefinitionPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /api/v1/titles/me:
+    get:
+      operationId: listMyTitles
+      summary: 내 지급 칭호 목록
+      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 칭호를 awardId 오름차순으로 반환하며 INACTIVE 정의를 포함한다. 커서는 본인에게 지급된 awardId만 허용한다.
+      security:
+        - platformOidc:
+            - reward:read
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 내 지급 칭호 페이지
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OwnedTitlePage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/v1/rewards/me:
     get:
       operationId: getMyRewardSummary
@@ -351,6 +397,103 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/OwnedBadge"
+        nextCursor:
+          type: [string, "null"]
+        hasNext:
+          type: boolean
+      additionalProperties: false
+    TitleAppearance:
+      description: 닉네임 아래에 표시되는 칭호의 텍스트 스타일 메타데이터.
+      type: object
+      required:
+        - titleId
+        - appearanceVersion
+        - textStyleKey
+        - themeKey
+        - ornamentKey
+        - names
+        - status
+      properties:
+        titleId:
+          type: string
+          format: uuid
+        appearanceVersion:
+          type: integer
+          minimum: 1
+          description: 칭호 시각 메타데이터의 캐시 무효화용 버전. 초기값은 1이다.
+        textStyleKey:
+          type: string
+          pattern: '^(?!(?:[a-f0-9]{3}|[a-f0-9]{4}|[a-f0-9]{6}|[a-f0-9]{8})$)[a-z][a-z0-9_-]*$'
+          description: 칭호 텍스트 스타일 논리 키
+        themeKey:
+          type: "null"
+          description: 테마용 예약 필드
+        ornamentKey:
+          type: "null"
+          description: 장식용 예약 필드
+        names:
+          type: object
+          description: 로케일별 칭호 이름
+          minProperties: 1
+          additionalProperties:
+            type: string
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+    TitleDefinition:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/TitleAppearance"
+      required:
+        - awardId
+      properties:
+        awardId:
+          type: "null"
+        status:
+          const: ACTIVE
+      unevaluatedProperties: false
+    OwnedTitle:
+      type: object
+      allOf:
+        - $ref: "#/components/schemas/TitleAppearance"
+      required:
+        - awardId
+        - grantedAt
+      properties:
+        awardId:
+          type: string
+          format: uuid
+          description: 개별 지급 식별자
+        grantedAt:
+          $ref: "#/components/schemas/Instant"
+      unevaluatedProperties: false
+    TitleDefinitionPage:
+      type: object
+      required:
+        - items
+        - nextCursor
+        - hasNext
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/TitleDefinition"
+        nextCursor:
+          type: [string, "null"]
+        hasNext:
+          type: boolean
+      additionalProperties: false
+    OwnedTitlePage:
+      type: object
+      required:
+        - items
+        - nextCursor
+        - hasNext
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/OwnedTitle"
         nextCursor:
           type: [string, "null"]
         hasNext:
