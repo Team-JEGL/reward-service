@@ -119,9 +119,9 @@ class TitleGrantTest
         @Test
         fun `outbox append failure rolls back the award and permits retry`() {
             val request = request()
-            db.sql(
-                "ALTER TABLE outbox_event ADD CONSTRAINT reject_title_event CHECK (topic <> 'title.award.events')",
-            ).update()
+            val rejectTitleEvent =
+                "ALTER TABLE outbox_event ADD CONSTRAINT reject_title_event CHECK (topic <> 'title.award.events')"
+            db.sql(rejectTitleEvent).update()
             try {
                 assertThrows<DataIntegrityViolationException> { grantTitle.grant(request) }
             } finally {
