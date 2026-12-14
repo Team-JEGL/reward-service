@@ -63,12 +63,19 @@ class RewardSecurity(
             .csrf { it.disable() }
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests {
-                it.requestMatchers(HttpMethod.GET, "/api/v1/level-policy", "/api/v1/badges").permitAll()
+                it
+                    .requestMatchers(
+                        HttpMethod.GET,
+                        "/api/v1/level-policy",
+                        "/api/v1/badges",
+                        "/api/v1/titles",
+                    ).permitAll()
                 it
                     .requestMatchers(
                         HttpMethod.GET,
                         "/api/v1/rewards/me",
                         "/api/v1/badges/me",
+                        "/api/v1/titles/me",
                         "/api/v1/experience-ledger-entries",
                         "/api/v1/point-ledger-entries",
                     ).access(access("reward:read", ::userToken))
