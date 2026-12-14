@@ -27,8 +27,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          repository: Team-JEGL/platform-common
+          ref: c51cb9c7b9bd37e046975cb049c665ed2a9455bb # common-contracts/v1.5.0
+          path: platform-common
+          persist-credentials: false
+      - name: Install common contracts
+        working-directory: platform-common
+        run: ./gradlew --no-daemon --max-workers=2 :common-contracts:publishToMavenLocal
       - name: Build and verify
-        run: ./gradlew --no-daemon --continue build
+        run: ./gradlew --no-daemon --max-workers=2 --continue build
 
   secrets:
     name: Secret scan

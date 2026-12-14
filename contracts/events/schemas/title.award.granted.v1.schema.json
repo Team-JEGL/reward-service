@@ -1,12 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:team-jegl:contracts:reward-service:event:title.award.granted.v1",
-  "$comment": "Draft only. The shared envelope 1.4.0 does not permit the title namespace. Reference the registered shared envelope before enabling publication.",
   "title": "title.award.granted.v1 — 칭호 지급됨",
-  "x-status": "Draft",
   "x-topic": "title.award.events",
   "x-producer": "reward-service",
   "x-partition-key": "/data/awardId",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.5.0"
+    }
+  ],
   "type": "object",
   "required": [
     "specversion",
