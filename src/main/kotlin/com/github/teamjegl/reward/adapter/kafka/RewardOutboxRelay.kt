@@ -1,5 +1,6 @@
 package com.github.teamjegl.reward.adapter.kafka
 
+import com.github.teamjegl.reward.application.TITLE_AWARD_TOPIC
 import org.apache.kafka.clients.producer.ProducerRecord
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -20,14 +21,17 @@ class RewardOutboxRelay(
     @Transactional(rollbackFor = [Exception::class])
     fun publish() {
         // Do not overtake a pending event for the same Kafka partition key.
+        // Title awards stay durable while the common envelope and topic registrations are pending.
         val pending =
             db
                 .sql(
                     """
                     SELECT id, topic, partition_key, payload FROM outbox_event
-                    WHERE published_at IS NULL ORDER BY sequence_number LIMIT 1 FOR UPDATE
+                    WHERE published_at IS NULL AND topic <> :draftTitleTopic
+                    ORDER BY sequence_number LIMIT 1 FOR UPDATE
                     """.trimIndent(),
-                ).query { row, _ ->
+                ).param("draftTitleTopic", TITLE_AWARD_TOPIC)
+                .query { row, _ ->
                     val record =
                         ProducerRecord(row.getString("topic"), row.getString("partition_key"), row.getString("payload"))
                     row.getObject("id", UUID::class.java) to record
