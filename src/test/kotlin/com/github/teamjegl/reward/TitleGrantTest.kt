@@ -10,7 +10,10 @@ import com.github.teamjegl.reward.domain.TitleGrant
 import com.github.teamjegl.reward.domain.newId
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.clients.producer.ProducerRecord
+import org.apache.kafka.common.TopicPartition
+import org.apache.kafka.common.errors.RecordTooLargeException
 import org.assertj.core.api.Assertions.assertThat
+import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -30,6 +33,7 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
+import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -50,7 +54,10 @@ class TitleGrantTest
         companion object {
             @JvmStatic
             @DynamicPropertySource
-            fun properties(registry: DynamicPropertyRegistry) = TestDatabase.register(registry)
+            fun properties(registry: DynamicPropertyRegistry) {
+                TestDatabase.register(registry)
+                registry.add("spring.kafka.bootstrap-servers") { RewardKafkaTest.bootstrapServers }
+            }
         }
 
         @BeforeEach
@@ -80,13 +87,7 @@ class TitleGrantTest
                         )
                     }.single()
             record.headers().add("content-type", "application/cloudevents+json".toByteArray())
-            val event = RewardEventContract.verify(record, "title.award.granted.v1", "title-award", null, null)
-            assertThat(event.path("source").asText()).isEqualTo("/reward-service")
-            assertThat(event.at("/data/version").asInt()).isEqualTo(1)
-            assertThat(event.at("/data/awardId").asText()).isEqualTo(award.id.toString())
-            assertThat(event.at("/data/titleId").asText()).isEqualTo(request.titleId.toString())
-            assertThat(event.at("/data/userId").asText()).isEqualTo(request.userId.toString())
-            assertThat(event.at("/data/grantedAt").asText()).isEqualTo(award.grantedAt.toString())
+            verifyTitleEvent(record, award)
         }
 
         @Test
@@ -168,6 +169,61 @@ class TitleGrantTest
             val pending =
                 db.sql("SELECT count(*) FROM outbox_event WHERE published_at IS NULL").query(Long::class.java).single()
             assertThat(pending).isZero()
+        }
+
+        @Test
+        fun `failed title publication retries once on Kafka and repeated relay adds no records`(
+            @Autowired kafka: KafkaTemplate<String, String>,
+        ) {
+            val request = request()
+            val award = grantTitle.grant(request)
+            assertThat(grantTitle.grant(request)).isEqualTo(award)
+            assertOneAwardAndEvent()
+
+            val transaction = TransactionTemplate(transactionManager)
+            val limited = KafkaTemplate(kafka.producerFactory, mapOf("max.request.size" to 1))
+            try {
+                val failure =
+                    assertThrows<Exception> {
+                        transaction.executeWithoutResult { RewardOutboxRelay(db, limited).publish() }
+                    }
+                assertThat(failure).hasRootCauseInstanceOf(RecordTooLargeException::class.java)
+            } finally {
+                limited.destroy()
+            }
+            val pending = "SELECT count(*) FROM outbox_event WHERE published_at IS NULL"
+            assertThat(db.sql(pending).query(Long::class.java).single()).isEqualTo(1L)
+
+            val relay = RewardOutboxRelay(db, kafka)
+            transaction.executeWithoutResult { relay.publish() }
+            assertThat(db.sql(pending).query(Long::class.java).single()).isZero()
+            val topic = "title.award.events"
+            RewardKafkaTest.consumer().use { consumer ->
+                val partitions = consumer.partitionsFor(topic).map { TopicPartition(topic, it.partition()) }
+                val offsets = consumer.endOffsets(partitions)
+                assertThat(offsets.values.sum()).isEqualTo(1L)
+                consumer.assign(partitions)
+                val records = mutableListOf<ConsumerRecord<String, String>>()
+                await().pollInSameThread().atMost(Duration.ofSeconds(30)).until {
+                    records.addAll(consumer.poll(Duration.ofMillis(250)).toList())
+                }
+                verifyTitleEvent(records.single(), award)
+                transaction.executeWithoutResult { relay.publish() }
+                assertThat(consumer.endOffsets(partitions)).isEqualTo(offsets)
+            }
+        }
+
+        private fun verifyTitleEvent(
+            record: ConsumerRecord<String, String>,
+            award: TitleAward,
+        ) {
+            val event = RewardEventContract.verify(record, "title.award.granted.v1", "title-award", null, null)
+            assertThat(event.path("source").asText()).isEqualTo("/reward-service")
+            assertThat(event.at("/data/version").asInt()).isEqualTo(1)
+            assertThat(event.at("/data/awardId").asText()).isEqualTo(award.id.toString())
+            assertThat(event.at("/data/titleId").asText()).isEqualTo(award.grant.titleId.toString())
+            assertThat(event.at("/data/userId").asText()).isEqualTo(award.grant.userId.toString())
+            assertThat(event.at("/data/grantedAt").asText()).isEqualTo(award.grantedAt.toString())
         }
 
         private fun request(): TitleGrant {
