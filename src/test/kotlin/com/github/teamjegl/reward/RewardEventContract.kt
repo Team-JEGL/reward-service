@@ -14,8 +14,13 @@ internal object RewardEventContract {
     val json = ObjectMapper()
     private val factory =
         JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012) { builder ->
-            val envelope = schema("cloudevent-envelope")
-            builder.schemaLoaders { it.schemas(mapOf(envelope.path("\$id").asText() to envelope.toString())) }
+            val titleEnvelope =
+                checkNotNull(javaClass.getResourceAsStream("/schemas/cloudevent-envelope-1.5.0.schema.json"))
+                    .use { json.readTree(it) }
+            val envelopes = listOf(schema("cloudevent-envelope"), titleEnvelope)
+            builder.schemaLoaders { loader ->
+                loader.schemas(envelopes.associate { it.path("\$id").asText() to it.toString() })
+            }
         }
 
     fun verify(

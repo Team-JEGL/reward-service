@@ -7,7 +7,7 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
-internal const val TITLE_AWARD_TOPIC = "title.award.events"
+private const val TITLE_AWARD_TOPIC = "title.award.events"
 private const val TITLE_AWARD_TYPE = "title.award.granted.v1"
 
 interface TitleAwardStore {
@@ -54,6 +54,7 @@ class GrantTitle(
                         "awardId" to award.id,
                         "titleId" to request.titleId,
                         "userId" to request.userId,
+                        // Each immutable award starts its own stream with a single grant.
                         "version" to 1,
                         "grantedAt" to time,
                     ),

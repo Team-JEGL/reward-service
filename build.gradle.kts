@@ -10,6 +10,11 @@ group = "com.github.teamjegl"
 version = "0.1.0-SNAPSHOT"
 
 repositories {
+    mavenLocal {
+        content {
+            includeModule("com.github.teamjegl", "common-contracts")
+        }
+    }
     mavenCentral()
 }
 
@@ -40,6 +45,7 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-starter-test")
     testImplementation("org.testcontainers:testcontainers-postgresql")
     testImplementation("org.testcontainers:testcontainers-kafka")
+    testImplementation("com.github.teamjegl:common-contracts:1.5.0")
     testImplementation("com.networknt:json-schema-validator:1.5.9")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 

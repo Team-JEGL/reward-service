@@ -2,8 +2,6 @@ package com.github.teamjegl.reward
 
 import com.github.teamjegl.reward.adapter.kafka.RewardOutboxRelay
 import com.github.teamjegl.reward.application.GrantTitle
-import com.github.teamjegl.reward.application.RewardOutbox
-import com.github.teamjegl.reward.application.RewardResultEvent
 import com.github.teamjegl.reward.application.TitleAwardStore
 import com.github.teamjegl.reward.application.TitleGrantMismatch
 import com.github.teamjegl.reward.application.TitleGrantUnavailable
@@ -20,6 +18,7 @@ import org.mockito.ArgumentCaptor
 import org.mockito.ArgumentMatchers.any
 import org.mockito.Mockito.doReturn
 import org.mockito.Mockito.mock
+import org.mockito.Mockito.times
 import org.mockito.Mockito.verify
 import org.mockito.Mockito.verifyNoMoreInteractions
 import org.springframework.beans.factory.annotation.Autowired
@@ -31,7 +30,6 @@ import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.PlatformTransactionManager
 import org.springframework.transaction.support.TransactionTemplate
-import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
@@ -47,7 +45,6 @@ class TitleGrantTest
         private val grantTitle: GrantTitle,
         private val db: JdbcClient,
         private val store: TitleAwardStore,
-        private val outbox: RewardOutbox,
         private val transactionManager: PlatformTransactionManager,
     ) {
         companion object {
@@ -62,7 +59,7 @@ class TitleGrantTest
         }
 
         @Test
-        fun `trusted grant writes one draft event and replays after title deactivation`() {
+        fun `trusted grant writes one event and replays after title deactivation`() {
             val request = request()
             val award = grantTitle.grant(request)
             db.sql("UPDATE title_definition SET status = 'INACTIVE' WHERE id = ?").param(request.titleId).update()
@@ -122,11 +119,13 @@ class TitleGrantTest
         @Test
         fun `outbox append failure rolls back the award and permits retry`() {
             val request = request()
-            db.sql("ALTER TABLE outbox_event ADD CONSTRAINT no_draft CHECK (topic <> 'title.award.events')").update()
+            val rejectTitleEvent =
+                "ALTER TABLE outbox_event ADD CONSTRAINT reject_title_event CHECK (topic <> 'title.award.events')"
+            db.sql(rejectTitleEvent).update()
             try {
                 assertThrows<DataIntegrityViolationException> { grantTitle.grant(request) }
             } finally {
-                db.sql("ALTER TABLE outbox_event DROP CONSTRAINT no_draft").update()
+                db.sql("ALTER TABLE outbox_event DROP CONSTRAINT reject_title_event").update()
             }
             assertThat(store.findByKey(request.idempotencyKey)).isNull()
             assertThat(db.sql("SELECT count(*) FROM outbox_event").query(Long::class.java).single()).isZero()
@@ -135,9 +134,11 @@ class TitleGrantTest
         }
 
         @Test
-        fun `relay holds draft while sending a subsequent registered event`() {
-            val award = grantTitle.grant(request())
-            outbox.append(RewardResultEvent(newId(), "reward.experience.events", award.id, Instant.now(), emptyMap()))
+        fun `relay publishes one version per award key even after duplicate grants`() {
+            val request = request()
+            val award = grantTitle.grant(request)
+            val otherAward = grantTitle.grant(request.copy(userId = newId(), idempotencyKey = UUID.randomUUID()))
+
             @Suppress("UNCHECKED_CAST")
             val kafka = mock(KafkaTemplate::class.java) as KafkaTemplate<String, String>
 
@@ -146,19 +147,27 @@ class TitleGrantTest
                 ArgumentCaptor.forClass(ProducerRecord::class.java) as ArgumentCaptor<ProducerRecord<String, String>>
             doReturn(CompletableFuture.completedFuture(null)).`when`(kafka).send(any<ProducerRecord<String, String>>())
             val relay = RewardOutboxRelay(db, kafka)
-            TransactionTemplate(transactionManager).executeWithoutResult {
-                relay.publish()
-                relay.publish()
+            repeat(2) {
+                TransactionTemplate(transactionManager).executeWithoutResult { relay.publish() }
             }
-            verify(kafka).send(capture.capture())
-            assertThat(capture.value.topic()).isEqualTo("reward.experience.events")
+
+            assertThat(grantTitle.grant(request)).isEqualTo(award)
+            TransactionTemplate(transactionManager).executeWithoutResult { relay.publish() }
+
+            verify(kafka, times(2)).send(capture.capture())
             verifyNoMoreInteractions(kafka)
-            val pendingTopic =
-                db
-                    .sql("SELECT topic FROM outbox_event WHERE published_at IS NULL")
-                    .query(String::class.java)
-                    .single()
-            assertThat(pendingTopic).isEqualTo("title.award.events")
+            assertThat(capture.allValues.map { it.key() })
+                .containsExactly(award.id.toString(), otherAward.id.toString())
+            capture.allValues.forEach { produced ->
+                val consumed = ConsumerRecord(produced.topic(), 0, 0, produced.key(), produced.value())
+                produced.headers().forEach { consumed.headers().add(it) }
+                val event = RewardEventContract.verify(consumed, "title.award.granted.v1", "title-award", null, null)
+                assertThat(event.at("/data/version").asInt()).isEqualTo(1)
+            }
+            assertThat(db.sql("SELECT count(*) FROM outbox_event").query(Long::class.java).single()).isEqualTo(2L)
+            val pending =
+                db.sql("SELECT count(*) FROM outbox_event WHERE published_at IS NULL").query(Long::class.java).single()
+            assertThat(pending).isZero()
         }
 
         private fun request(): TitleGrant {
