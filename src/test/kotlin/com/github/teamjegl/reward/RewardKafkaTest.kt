@@ -561,18 +561,6 @@ class RewardKafkaTest {
         return kafka.send(outbound).get(10, TimeUnit.SECONDS).recordMetadata
     }
 
-    private fun consumer(): KafkaConsumer<String, String> {
-        val properties =
-            mapOf(
-                "bootstrap.servers" to broker.bootstrapServers,
-                "group.id" to newId().toString(),
-                "auto.offset.reset" to "earliest",
-                "key.deserializer" to "org.apache.kafka.common.serialization.StringDeserializer",
-                "value.deserializer" to "org.apache.kafka.common.serialization.StringDeserializer",
-            )
-        return KafkaConsumer(properties)
-    }
-
     private fun waitForDeadLetters(vararg records: ConsumerRecord<String, String>) {
         val expected = records.map { it.value() }.toMutableSet()
         consumer().use { consumer ->
@@ -598,10 +586,25 @@ class RewardKafkaTest {
                             "reward.experience.events",
                             "reward.level.events",
                             BADGE_AWARD_TOPIC,
+                            "title.award.events",
                         ).map { NewTopic(it, 3, 1) }
                     admin.createTopics(topics).all().get(15, TimeUnit.SECONDS)
                 }
             }
+
+        internal val bootstrapServers: String get() = broker.bootstrapServers
+
+        internal fun consumer(): KafkaConsumer<String, String> {
+            val properties =
+                mapOf(
+                    "bootstrap.servers" to broker.bootstrapServers,
+                    "group.id" to newId().toString(),
+                    "auto.offset.reset" to "earliest",
+                    "key.deserializer" to "org.apache.kafka.common.serialization.StringDeserializer",
+                    "value.deserializer" to "org.apache.kafka.common.serialization.StringDeserializer",
+                )
+            return KafkaConsumer(properties)
+        }
 
         @JvmStatic
         @DynamicPropertySource
