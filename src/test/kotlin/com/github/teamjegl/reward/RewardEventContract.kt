@@ -67,7 +67,18 @@ internal object RewardEventContract {
         }
     }
 
-    private fun schema(name: String): JsonNode = json.readTree(File("contracts/events/schemas/$name.schema.json"))
+    /** Uses the repository copy when one exists, otherwise the promoted schema from the common-contracts JAR. */
+    fun schema(name: String): JsonNode {
+        val copy = File("contracts/events/schemas/$name.schema.json")
+        if (copy.exists()) return json.readTree(copy)
+        return checkNotNull(javaClass.getResourceAsStream("/schemas/events/$name.schema.json")) { name }
+            .use { json.readTree(it) }
+    }
+
+    fun validate(
+        type: String,
+        event: JsonNode,
+    ) = factory.getSchema(schema(type)).validate(event)
 }
 
 class RewardEventContractTest {
@@ -76,5 +87,21 @@ class RewardEventContractTest {
         RewardEventContract.verifyExamples("badge.award.granted.v1")
         RewardEventContract.verifyExamples("reward.experience.granted.v1")
         RewardEventContract.verifyExamples("reward.level.increased.v1")
+    }
+
+    @Test
+    fun `revoked schema comes from common contracts and shares the granted topic and key`() {
+        assertThat(File("contracts/events/schemas/title.award.revoked.v1.schema.json")).doesNotExist()
+        val granted = RewardEventContract.schema("title.award.granted.v1")
+        val revoked = RewardEventContract.schema("title.award.revoked.v1")
+        assertThat(revoked.path("\$id").asText())
+            .isEqualTo("urn:team-jegl:contracts:reward-service:event:title.award.revoked.v1")
+        assertThat(revoked.at("/allOf/0/\$ref").asText())
+            .isEqualTo("urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.5.0")
+        for (field in listOf("x-topic", "x-partition-key", "x-producer")) {
+            assertThat(revoked.path(field)).describedAs(field).isEqualTo(granted.path(field))
+        }
+        assertThat(revoked.at("/properties/data/properties/version/const").asInt()).isEqualTo(2)
+        assertThat(granted.at("/properties/data/properties/version/const").asInt()).isEqualTo(1)
     }
 }

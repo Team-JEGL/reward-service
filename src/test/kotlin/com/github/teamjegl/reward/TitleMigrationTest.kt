@@ -27,7 +27,12 @@ class TitleMigrationTest {
             jdbc.update("INSERT INTO badge_definition (id) VALUES (?)", UUID.randomUUID())
             val badges = jdbc.queryForList("SELECT * FROM badge_definition")
 
-            val flyway = Flyway.configure().dataSource(dataSource).load()
+            val flyway =
+                Flyway
+                    .configure()
+                    .dataSource(dataSource)
+                    .target("8")
+                    .load()
             flyway.migrate()
 
             assertThat(
@@ -57,6 +62,79 @@ class TitleMigrationTest {
             }
         }
     }
+
+    @Test
+    fun `V9 keeps existing awards active and limits uniqueness to active awards`() {
+        PostgreSQLContainer("postgres:17.7-alpine").use { postgres ->
+            postgres.start()
+            val dataSource = DriverManagerDataSource(postgres.jdbcUrl, postgres.username, postgres.password)
+            Flyway
+                .configure()
+                .dataSource(dataSource)
+                .target("8")
+                .load()
+                .migrate()
+            val jdbc = JdbcTemplate(dataSource)
+            val titleId = UUID.randomUUID()
+            val userId = UUID.randomUUID()
+            val awardId = UUID.randomUUID()
+            jdbc.update(
+                "INSERT INTO title_definition (id, names, text_style_key, status) " +
+                    "VALUES (?, '{\"en\":\"E\"}', 'ink', 'ACTIVE')",
+                titleId,
+            )
+            jdbc.update(INSERT_AWARD, awardId, titleId, userId, UUID.randomUUID())
+            val before = jdbc.queryForMap("SELECT * FROM title_award WHERE id = ?", awardId)
+
+            val flyway = Flyway.configure().dataSource(dataSource).load()
+            flyway.migrate()
+
+            assertThat(
+                flyway
+                    .info()
+                    .current()
+                    .version.version,
+            ).isEqualTo("9")
+            val after = jdbc.queryForMap("SELECT * FROM title_award WHERE id = ?", awardId)
+            assertThat(after).containsAllEntriesOf(before)
+            listOf("revocation_id", "reason_code", "revoked_at", "revocation_event_id", "causation_id")
+                .forEach { assertThat(after[it]).describedAs(it).isNull() }
+            dataSource.connection.use { assertRevocationConstraints(it, titleId, userId, awardId) }
+        }
+    }
+
+    private fun assertRevocationConstraints(
+        connection: Connection,
+        titleId: UUID,
+        userId: UUID,
+        awardId: UUID,
+    ) {
+        // A second active award for the same user and title stays rejected.
+        assertThat(connection.sqlState(INSERT_AWARD, UUID.randomUUID(), titleId, userId, UUID.randomUUID()))
+            .isEqualTo("23505")
+        // A partial or free-text revocation is rejected; a complete one ends the award.
+        val partial = "UPDATE title_award SET revocation_id = ? WHERE id = ?"
+        assertThat(connection.sqlState(partial, UUID.randomUUID(), awardId)).isEqualTo("23514")
+        assertThat(connection.sqlState(REVOKE_AWARD, UUID.randomUUID(), "FREE_TEXT", UUID.randomUUID(), awardId))
+            .isEqualTo("23514")
+        val revocationId = UUID.randomUUID()
+        assertThat(connection.sqlState(REVOKE_AWARD, revocationId, "OPERATOR_REVOKED", UUID.randomUUID(), awardId))
+            .isNull()
+        // The title can be granted again under a new award, and a revocation ID belongs to one award.
+        val regrant = UUID.randomUUID()
+        assertThat(connection.sqlState(INSERT_AWARD, regrant, titleId, userId, UUID.randomUUID())).isNull()
+        assertThat(connection.sqlState(REVOKE_AWARD, revocationId, "POLICY_VIOLATION", UUID.randomUUID(), regrant))
+            .isEqualTo("23505")
+    }
+
+    private fun Connection.sqlState(
+        sql: String,
+        vararg args: Any?,
+    ): String? =
+        prepareStatement(sql).use { stmt ->
+            args.forEachIndexed { index, value -> stmt.setObject(index + 1, value) }
+            runCatching { stmt.executeUpdate() }.exceptionOrNull()?.let { (it as SQLException).sqlState }
+        }
 
     private fun assertDefinitionConstraints(
         connection: Connection,
@@ -113,3 +191,9 @@ class TitleMigrationTest {
             }
     }
 }
+
+private const val INSERT_AWARD =
+    "INSERT INTO title_award (id, title_id, user_id, idempotency_key, granted_at) VALUES (?, ?, ?, ?, now())"
+private const val REVOKE_AWARD =
+    "UPDATE title_award SET revocation_id = ?, reason_code = ?, revoked_at = now(), revocation_event_id = ? " +
+        "WHERE id = ?"

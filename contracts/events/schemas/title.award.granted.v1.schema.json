@@ -76,7 +76,7 @@
         "version": {
           "type": "integer",
           "const": 1,
-          "description": "불변 title-award 스트림의 첫 번째이자 유일한 이벤트 버전."
+          "description": "title-award 스트림 버전. 지급은 1이며, 같은 awardId의 회수(title.award.revoked.v1)는 2로 종료 상태다. 회수된 awardId는 다시 쓰지 않고 재지급은 새 awardId로 시작한다."
         },
         "grantedAt": {
           "type": "string",

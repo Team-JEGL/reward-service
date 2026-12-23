@@ -91,7 +91,7 @@ paths:
     get:
       operationId: listMyTitles
       summary: 내 지급 칭호 목록
-      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 칭호를 awardId 오름차순으로 반환하며 INACTIVE 정의를 포함한다. 커서는 본인에게 지급된 awardId만 허용한다.
+      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 칭호를 awardId 오름차순으로 반환하며 회수된 지급 건은 제외한다. DeactivateTitle로 비활성화한 정의는 활성 지급 건이 모두 회수되므로 나타나지 않으며, 그 밖의 경로로 INACTIVE가 된 정의의 지급 건만 포함한다. 커서는 본인에게 지급된 awardId만 허용하며, 커서의 지급 건이 그 사이 회수되어도 그 ID 이후부터 조회한다.
       security:
         - platformOidc:
             - reward:read

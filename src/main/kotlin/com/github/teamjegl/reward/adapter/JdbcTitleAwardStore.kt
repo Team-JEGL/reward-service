@@ -3,6 +3,9 @@ package com.github.teamjegl.reward.adapter
 import com.github.teamjegl.reward.application.TitleAwardStore
 import com.github.teamjegl.reward.domain.TitleAward
 import com.github.teamjegl.reward.domain.TitleGrant
+import com.github.teamjegl.reward.domain.TitleRevocation
+import com.github.teamjegl.reward.domain.TitleRevocationReason
+import com.github.teamjegl.reward.domain.TitleRevocationRequest
 import com.github.teamjegl.reward.domain.newId
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
@@ -34,10 +37,60 @@ class JdbcTitleAwardStore(
             .optional()
             .orElse(null)
 
-    override fun findByKey(key: UUID): TitleAward? =
+    override fun findByKey(key: UUID): TitleAward? = findOne("idempotency_key", key)
+
+    override fun findById(id: UUID): TitleAward? = findOne("id", id)
+
+    override fun findByRevocationId(revocationId: UUID): TitleAward? = findOne("revocation_id", revocationId)
+
+    override fun revoke(request: TitleRevocationRequest): TitleAward? =
         db
-            .sql("SELECT * FROM title_award WHERE idempotency_key = :key")
-            .param("key", key)
+            .sql(
+                """
+                UPDATE title_award
+                SET revocation_id = :revocation, reason_code = :reason, revoked_at = clock_timestamp(),
+                    revocation_event_id = :event, causation_id = :causation
+                WHERE id = :award AND revoked_at IS NULL
+                RETURNING *
+                """.trimIndent(),
+            ).param("revocation", request.revocationId)
+            .param("reason", request.reason.name)
+            .param("event", newId())
+            .param("causation", request.causationId)
+            .param("award", request.awardId)
+            .query { row, _ -> award(row) }
+            .optional()
+            .orElse(null)
+
+    override fun deactivate(titleId: UUID): Boolean =
+        db
+            .sql("UPDATE title_definition SET status = 'INACTIVE' WHERE id = :id")
+            .param("id", titleId)
+            .update() == 1
+
+    override fun lockActiveAwards(
+        titleId: UUID,
+        limit: Int,
+    ): List<UUID> =
+        db
+            .sql(
+                """
+                SELECT id FROM title_award
+                WHERE title_id = :title AND revoked_at IS NULL
+                ORDER BY id LIMIT :limit FOR UPDATE
+                """.trimIndent(),
+            ).param("title", titleId)
+            .param("limit", limit)
+            .query { row, _ -> row.getObject("id", UUID::class.java) }
+            .list()
+
+    private fun findOne(
+        column: String,
+        value: UUID,
+    ): TitleAward? =
+        db
+            .sql("SELECT * FROM title_award WHERE $column = :value")
+            .param("value", value)
             .query { row, _ -> award(row) }
             .optional()
             .orElse(null)
@@ -51,5 +104,14 @@ class JdbcTitleAwardStore(
                 row.getObject("title_id", UUID::class.java),
             ),
             row.getObject("granted_at", OffsetDateTime::class.java).toInstant(),
+            row.getObject("revocation_id", UUID::class.java)?.let { revocationId ->
+                TitleRevocation(
+                    revocationId,
+                    TitleRevocationReason.valueOf(row.getString("reason_code")),
+                    row.getObject("revoked_at", OffsetDateTime::class.java).toInstant(),
+                    row.getObject("revocation_event_id", UUID::class.java),
+                    row.getObject("causation_id", UUID::class.java),
+                )
+            },
         )
 }
