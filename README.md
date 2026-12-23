@@ -49,3 +49,21 @@ reward 내부의 `GrantBadge`에 결정된 배지와 수령자, 등급(없으면
 3. 기존 소비자가 전부 종료되고 새 버전 적용을 확인한 다음 `REWARD_KAFKA_ENABLED=true`로 완료 소비와 Outbox 발행을 재개합니다. 소비 그룹 오프셋을 유지합니다. 이미 구버전이 처리한 완료는 재발행해도 배지가 소급 지급되지 않습니다.
 
 기존 지급 건수가 상한 이상이면 지급 이력은 보존하고 새 배지 지급을 보류합니다. 초기 draft V6가 적용된 테스트 환경은 새 격리 DB로 검증합니다. 초기 draft V6가 공유 DB에 기록된 경우 배포를 중단하고 기존 이력과 인덱스를 보존하는 별도 마이그레이션을 준비합니다. 구버전으로 애플리케이션을 롤백할 때는 지급 이력과 Outbox를 보존하고 완료 소비를 중지한 상태로 유지합니다.
+
+## 칭호 회수
+
+reward 내부의 `RevokeTitle`에 지급 ID, 사유 코드(`OPERATOR_REVOKED`, `POLICY_VIOLATION`, `DEFINITION_DEACTIVATED`), 호출자가 정한 UUIDv7 `revocationId`를 전달합니다. 재시도에는 같은 `revocationId`를 사용합니다. 지급 건의 종료 상태와 `title.award.revoked.v1` Outbox 기록은 한 트랜잭션에서 커밋합니다. 이미 회수된 지급 건을 다시 회수하면 새 이벤트 없이 저장된 결과를 반환합니다. 같은 `revocationId`로 다른 지급 건이나 다른 사유를 제출하면 거부합니다. 외부 운영 API는 운영 권한 매트릭스와 함께 후속 범위로 둡니다.
+
+`title.award.revoked.v1`은 지급과 같은 `title.award.events` 토픽에 Kafka 키 `awardId`로 발행합니다. `data.version`은 2이고 봉투 `id`는 회수마다 저장된 값을 재사용합니다. 스키마는 common-contracts 1.6.0 JAR의 `schemas/events/title.award.revoked.v1.schema.json`을 참조합니다.
+
+`DeactivateTitle`은 칭호 정의를 `INACTIVE`로 바꿔 새 지급을 막은 뒤, 활성 지급 건을 ID 순으로 배치(`REWARD_TITLE_DEACTIVATION_BATCH_SIZE`, 기본 500건)마다 별도 트랜잭션으로 회수합니다. 지급 건마다 `DEFINITION_DEACTIVATED` 이벤트를 한 건씩 기록하고, 비활성화를 유발한 이벤트 또는 명령 ID를 `causationid`로 넣습니다. 중간에 실패하면 같은 인자로 다시 호출하여 남은 활성 지급 건부터 이어서 회수합니다.
+
+회수된 지급 건은 `GET /api/v1/titles/me`에서 제외합니다. 회수 뒤 같은 사용자에게 같은 칭호를 새 멱등 키로 지급하면 새 `awardId`로 `title.award.granted.v1`을 발행합니다. 회수된 `awardId`는 다시 쓰지 않습니다.
+
+### Flyway V9 배포와 롤백
+
+V9는 `title_award`에 회수 열(모두 NULL 허용, 기본값 없음)을 추가하고, 사용자·칭호 유일성을 활성 지급 건(`revoked_at IS NULL`)에만 거는 부분 유니크 인덱스로 바꿉니다. 새 인덱스를 먼저 만든 뒤 기존 `UNIQUE (user_id, title_id)` 제약을 제거하므로 적용 중에도 활성 중복은 생기지 않습니다. 기존 지급 건은 모두 활성 상태로 남습니다.
+
+- 무중단 적용: 열 추가는 카탈로그만 바꿉니다. 인덱스 생성은 트랜잭션 안에서 `CONCURRENTLY` 없이 실행하므로 생성하는 동안 `title_award` 쓰기를 막습니다. 칭호 지급 이력은 P1-04에서 새로 생긴 작은 테이블이라 짧게 끝납니다. 잠금 대기는 최대 5초이며, 시간 초과 시 차단 트랜잭션이 끝난 뒤 다시 적용합니다. 이력이 커진 뒤라면 인덱스를 `CONCURRENTLY`로 미리 만드는 별도 마이그레이션으로 나눕니다.
+- 혼재 실행: 구버전 애플리케이션은 새 열을 읽지 않고 지급만 하므로 V9 스키마에서 그대로 동작합니다. 다만 구버전은 회수된 지급 건도 내 칭호 목록에 보여 주므로, 회수 호출은 모든 인스턴스가 새 버전이 된 뒤 시작합니다.
+- 롤백: 애플리케이션만 구버전으로 되돌리고 스키마는 유지합니다. 회수 이벤트는 이미 발행되었을 수 있으므로 회수 열과 이력은 지우지 않습니다. 스키마까지 되돌려야 하면 재지급이 없는 경우(사용자·칭호별 행이 하나)에만 `UNIQUE (user_id, title_id)`를 다시 만들 수 있으며, 재지급 행의 처리 방침을 먼저 정해야 합니다.

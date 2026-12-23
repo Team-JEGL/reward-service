@@ -37,11 +37,13 @@ class JdbcTitleCatalog(
             """
             SELECT d.*, a.title_id, a.id AS award_id, a.granted_at
             FROM title_award a JOIN title_definition d ON d.id = a.title_id
-            WHERE a.user_id = :userId
+            WHERE a.user_id = :userId AND a.revoked_at IS NULL
             """.trimIndent(),
             "a.id",
             after,
             limit,
+            // A cursor stays valid when its award is revoked between pages.
+            cursorSql = "SELECT 1 FROM title_award a WHERE a.user_id = :userId AND a.id = :after",
         ) { it.param("userId", userId) }
 
     private fun page(

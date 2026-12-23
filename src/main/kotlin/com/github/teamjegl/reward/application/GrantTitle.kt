@@ -2,18 +2,36 @@ package com.github.teamjegl.reward.application
 
 import com.github.teamjegl.reward.domain.TitleAward
 import com.github.teamjegl.reward.domain.TitleGrant
+import com.github.teamjegl.reward.domain.TitleRevocationRequest
 import com.github.teamjegl.reward.domain.newId
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
 private const val TITLE_AWARD_TOPIC = "title.award.events"
-private const val TITLE_AWARD_TYPE = "title.award.granted.v1"
+private const val TITLE_AWARD_GRANTED = "title.award.granted.v1"
+private const val TITLE_AWARD_REVOKED = "title.award.revoked.v1"
 
 interface TitleAwardStore {
     fun insert(grant: TitleGrant): TitleAward?
 
     fun findByKey(key: UUID): TitleAward?
+
+    fun findById(id: UUID): TitleAward?
+
+    fun findByRevocationId(revocationId: UUID): TitleAward?
+
+    /** Moves an active award to its terminal state. Returns null when the award is missing or already revoked. */
+    fun revoke(request: TitleRevocationRequest): TitleAward?
+
+    /** Marks the definition INACTIVE so that no new award can be inserted. Returns false for an unknown title. */
+    fun deactivate(titleId: UUID): Boolean
+
+    /** Locks the next active awards of a title in ID order. */
+    fun lockActiveAwards(
+        titleId: UUID,
+        limit: Int,
+    ): List<UUID>
 }
 
 class TitleGrantMismatch : RuntimeException("Title grant changed for an existing idempotency key")
@@ -25,7 +43,10 @@ class GrantTitle(
     private val store: TitleAwardStore,
     private val outbox: RewardOutbox,
 ) {
-    /** Internal entry point for trusted callers. Retry a grant with the same idempotency key. */
+    /**
+     * Internal entry point for trusted callers. Retry a grant with the same idempotency key. A user can hold one
+     * active award per title; after a revocation a grant with a new key creates a new award ID.
+     */
     @Transactional
     fun grant(request: TitleGrant): TitleAward {
         val award = store.insert(request)
@@ -36,30 +57,65 @@ class GrantTitle(
             return existing
         }
 
-        val eventId = newId()
         val time = award.grantedAt.toString()
-        val envelope =
-            mapOf(
-                "specversion" to "1.0",
-                "id" to eventId,
-                "type" to TITLE_AWARD_TYPE,
-                "source" to "/reward-service",
-                "subject" to "title-award/${award.id}",
-                "time" to time,
-                "datacontenttype" to "application/json",
-                "dataschema" to "urn:team-jegl:contracts:reward-service:event:$TITLE_AWARD_TYPE",
-                "partitionkey" to award.id,
-                "data" to
-                    mapOf(
-                        "awardId" to award.id,
-                        "titleId" to request.titleId,
-                        "userId" to request.userId,
-                        // Each immutable award starts its own stream with a single grant.
-                        "version" to 1,
-                        "grantedAt" to time,
-                    ),
-            )
-        outbox.append(RewardResultEvent(eventId, TITLE_AWARD_TOPIC, award.id, award.grantedAt, envelope))
+        outbox.append(
+            titleAwardEvent(
+                newId(),
+                award,
+                TITLE_AWARD_GRANTED,
+                time,
+                null,
+                // An award stream starts with the grant (1) and may end with a revocation (2).
+                mapOf("version" to 1, "grantedAt" to time),
+            ),
+        )
         return award
     }
+}
+
+internal fun titleRevokedEvent(award: TitleAward): RewardResultEvent {
+    val revocation = checkNotNull(award.revocation)
+    val time = revocation.revokedAt.toString()
+    return titleAwardEvent(
+        revocation.eventId,
+        award,
+        TITLE_AWARD_REVOKED,
+        time,
+        revocation.causationId,
+        mapOf(
+            "version" to 2,
+            "revocationId" to revocation.revocationId,
+            "reasonCode" to revocation.reason.name,
+            "revokedAt" to time,
+        ),
+    )
+}
+
+private fun titleAwardEvent(
+    eventId: UUID,
+    award: TitleAward,
+    type: String,
+    time: String,
+    causationId: UUID?,
+    data: Map<String, Any>,
+): RewardResultEvent {
+    val envelope =
+        buildMap {
+            put("specversion", "1.0")
+            put("id", eventId)
+            put("type", type)
+            put("source", "/reward-service")
+            put("subject", "title-award/${award.id}")
+            put("time", time)
+            put("datacontenttype", "application/json")
+            put("dataschema", "urn:team-jegl:contracts:reward-service:event:$type")
+            put("partitionkey", award.id)
+            if (causationId != null) put("causationid", causationId)
+            put(
+                "data",
+                mapOf("awardId" to award.id, "titleId" to award.grant.titleId, "userId" to award.grant.userId) + data,
+            )
+        }
+    val occurredAt = award.revocation?.revokedAt ?: award.grantedAt
+    return RewardResultEvent(eventId, TITLE_AWARD_TOPIC, award.id, occurredAt, envelope)
 }
