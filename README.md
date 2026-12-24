@@ -50,6 +50,14 @@ reward 내부의 `GrantBadge`에 결정된 배지와 수령자, 등급(없으면
 
 기존 지급 건수가 상한 이상이면 지급 이력은 보존하고 새 배지 지급을 보류합니다. 초기 draft V6가 적용된 테스트 환경은 새 격리 DB로 검증합니다. 초기 draft V6가 공유 DB에 기록된 경우 배포를 중단하고 기존 이력과 인덱스를 보존하는 별도 마이그레이션을 준비합니다. 구버전으로 애플리케이션을 롤백할 때는 지급 이력과 Outbox를 보존하고 완료 소비를 중지한 상태로 유지합니다.
 
+## 공개 카탈로그 노출 기준
+
+`badge_definition`과 `title_definition`의 `condition_visibility`(`PUBLIC`/`HIDDEN`, 기본 `PUBLIC`)는 정의를 얻기 전에 존재를 드러내도 되는지를 나타냅니다. 배지 지급 기록의 `visibility`(보유자의 전시 설정)와는 별개입니다. `launch_flag`(기본 `true`)는 출시 여부입니다.
+
+`GET /api/v1/badges`와 `GET /api/v1/titles`는 `ACTIVE`·`PUBLIC`·`launch_flag = true`인 정의만 나열하고, 커서도 같은 조건으로 확인합니다. 숨김, `INACTIVE`, 미출시 정의와 없는 ID의 커서는 모두 같은 400 `PAGINATION_CURSOR_INVALID`를 반환합니다. 공개 상세 조회 엔드포인트는 없습니다. `/me` 목록은 이 조건을 적용하지 않습니다.
+
+Flyway V10은 두 열을 기본값과 함께 추가하므로 기존 정의는 모두 `PUBLIC`·출시 상태로 남아 공개 동작이 바뀌지 않습니다. 마이그레이션에는 정의 시드가 없어 V10이 숨김이나 미출시로 바꾸는 행은 없습니다. 운영 정의의 값은 정의를 등록할 때 정합니다. 공개 목록의 부분 인덱스는 새 조건으로 교체합니다. 롤백은 애플리케이션만 되돌리며, 구버전은 새 열을 읽지 않으므로 숨김·미출시 정의를 다시 노출합니다.
+
 ## 칭호 회수
 
 reward 내부의 `RevokeTitle`에 지급 ID, 사유 코드(`OPERATOR_REVOKED`, `POLICY_VIOLATION`, `DEFINITION_DEACTIVATED`), 호출자가 정한 UUIDv7 `revocationId`를 전달합니다. 재시도에는 같은 `revocationId`를 사용합니다. 지급 건의 종료 상태와 `title.award.revoked.v1` Outbox 기록은 한 트랜잭션에서 커밋합니다. 이미 회수된 지급 건을 다시 회수하면 새 이벤트 없이 저장된 결과를 반환합니다. 같은 `revocationId`로 다른 지급 건이나 다른 사유를 제출하면 거부합니다. 외부 운영 API는 운영 권한 매트릭스와 함께 후속 범위로 둡니다.
