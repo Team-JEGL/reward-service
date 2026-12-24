@@ -86,7 +86,12 @@ class TitleMigrationTest {
             jdbc.update(INSERT_AWARD, awardId, titleId, userId, UUID.randomUUID())
             val before = jdbc.queryForMap("SELECT * FROM title_award WHERE id = ?", awardId)
 
-            val flyway = Flyway.configure().dataSource(dataSource).load()
+            val flyway =
+                Flyway
+                    .configure()
+                    .dataSource(dataSource)
+                    .target("9")
+                    .load()
             flyway.migrate()
 
             assertThat(

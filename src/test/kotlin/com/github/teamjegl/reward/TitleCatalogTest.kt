@@ -39,7 +39,7 @@ class TitleCatalogTest
         }
 
         @Test
-        fun `public catalog pages active definitions after deactivation of the cursor title`() {
+        fun `public catalog pages active definitions and rejects the cursor of a deactivated title`() {
             val first = UUID.fromString("00000000-0000-0000-0000-000000000001")
             val inactive = UUID.fromString("00000000-0000-0000-0000-000000000002")
             val second = UUID.fromString("00000000-0000-0000-0000-000000000003")
@@ -61,13 +61,16 @@ class TitleCatalogTest
             assertThat(item["textStyleKey"].asText()).isEqualTo("title-star")
             assertThat(page["hasNext"].asBoolean()).isTrue()
 
-            db.sql("UPDATE title_definition SET status = 'INACTIVE' WHERE id = :id").param("id", first).update()
             val continuation = get("/titles?limit=1&cursor=${page["nextCursor"].asText()}")
             assertThat(continuation.statusCode()).isEqualTo(200)
             val next = json.readTree(continuation.body())
             assertThat(next["items"].single()["titleId"].asText()).isEqualTo(second.toString())
             assertThat(next["hasNext"].asBoolean()).isFalse()
             assertThat(next["nextCursor"].isNull).isTrue()
+
+            // A cursor on a definition that is no longer listed is rejected like an unknown one.
+            db.sql("UPDATE title_definition SET status = 'INACTIVE' WHERE id = :id").param("id", first).update()
+            assertInvalidCursor(get("/titles?limit=1&cursor=${page["nextCursor"].asText()}"))
         }
 
         @Test

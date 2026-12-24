@@ -20,7 +20,7 @@ class JdbcBadgeCatalog(
         page(
             """
             SELECT d.*, d.id AS badge_id, NULL::uuid AS award_id
-            FROM badge_definition d WHERE d.status = 'ACTIVE'
+            FROM badge_definition d WHERE $LISTED
             """.trimIndent(),
             "d.id",
             after,

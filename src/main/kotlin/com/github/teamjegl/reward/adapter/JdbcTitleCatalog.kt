@@ -20,12 +20,11 @@ class JdbcTitleCatalog(
         page(
             """
             SELECT d.*, d.id AS title_id, NULL::uuid AS award_id
-            FROM title_definition d WHERE d.status = 'ACTIVE'
+            FROM title_definition d WHERE $LISTED
             """.trimIndent(),
             "d.id",
             after,
             limit,
-            cursorSql = "SELECT 1 FROM title_definition d WHERE d.id = :after",
         )
 
     fun owned(

@@ -23,7 +23,7 @@ paths:
     get:
       operationId: listBadgeDefinitions
       summary: 공개 배지 정의 목록 (비로그인 허용)
-      description: ACTIVE 상태인 정의를 badgeId 오름차순으로 반환한다. 유효하지 않은 토큰을 제출하면 401을 반환한다.
+      description: ACTIVE이고 condition_visibility가 PUBLIC이며 launch_flag가 켜진 정의만 badgeId 오름차순으로 반환한다. 커서는 같은 조건을 만족하는 정의만 허용하며, 그 밖의 정의(숨김, INACTIVE, 미출시)와 없는 ID는 모두 같은 400 PAGINATION_CURSOR_INVALID를 반환한다. 유효하지 않은 토큰을 제출하면 401을 반환한다.
       security:
         - {}
         - platformOidc: []
@@ -45,7 +45,7 @@ paths:
     get:
       operationId: listMyBadges
       summary: 내 지급 배지 목록
-      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 배지를 awardId 오름차순으로 반환하며 숨김 지급과 INACTIVE 정의를 포함한다.
+      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 배지를 awardId 오름차순으로 반환하며 숨김 지급과 INACTIVE 정의를 포함한다. 정의의 condition_visibility와 launch_flag는 적용하지 않는다.
       security:
         - platformOidc:
             - reward:read
@@ -69,7 +69,7 @@ paths:
     get:
       operationId: listTitleDefinitions
       summary: 공개 칭호 정의 목록 (비로그인 허용)
-      description: ACTIVE 상태인 정의를 titleId 오름차순으로 반환한다. 커서가 가리키는 정의가 INACTIVE로 바뀌어도 그 ID 이후부터 조회한다. 유효하지 않은 토큰을 제출하면 401을 반환한다.
+      description: ACTIVE이고 condition_visibility가 PUBLIC이며 launch_flag가 켜진 정의만 titleId 오름차순으로 반환한다. 커서는 같은 조건을 만족하는 정의만 허용하며, 그 밖의 정의(숨김, INACTIVE, 미출시)와 없는 ID는 모두 같은 400 PAGINATION_CURSOR_INVALID를 반환한다. 커서가 가리키는 정의가 조회 사이에 조건에서 벗어나도 같은 400을 반환한다. 유효하지 않은 토큰을 제출하면 401을 반환한다.
       security:
         - {}
         - platformOidc: []
@@ -91,7 +91,7 @@ paths:
     get:
       operationId: listMyTitles
       summary: 내 지급 칭호 목록
-      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 칭호를 awardId 오름차순으로 반환하며 회수된 지급 건은 제외한다. DeactivateTitle로 비활성화한 정의는 활성 지급 건이 모두 회수되므로 나타나지 않으며, 그 밖의 경로로 INACTIVE가 된 정의의 지급 건만 포함한다. 커서는 본인에게 지급된 awardId만 허용하며, 커서의 지급 건이 그 사이 회수되어도 그 ID 이후부터 조회한다.
+      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 칭호를 awardId 오름차순으로 반환하며 회수된 지급 건은 제외한다. DeactivateTitle로 비활성화한 정의는 활성 지급 건이 모두 회수되므로 나타나지 않으며, 그 밖의 경로로 INACTIVE가 된 정의의 지급 건만 포함한다. 정의의 condition_visibility와 launch_flag는 적용하지 않는다. 커서는 본인에게 지급된 awardId만 허용하며, 커서의 지급 건이 그 사이 회수되어도 그 ID 이후부터 조회한다.
       security:
         - platformOidc:
             - reward:read
