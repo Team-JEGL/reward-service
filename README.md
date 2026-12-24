@@ -93,6 +93,14 @@ V11은 열·제약·트리거만 추가하고 기존 값을 바꾸지 않습니�
    SELECT count(*) FROM title_definition WHERE code IS NULL;
    ```
 
+## 정의 희귀도 5단계 (Flyway V12, D-V41-76 · Duet-D06)
+
+`badge_definition`과 `title_definition` 양쪽에 희귀도 5단계 `rarity` 열(`COMMON` 일반, `UNCOMMON` 고급, `RARE` 희귀, `EPIC` 영웅, `LEGENDARY` 전설, 기본 `COMMON`)을 둡니다. 희귀도는 가설 시뮬레이션 값이므로 코드에 시드를 하드코딩하지 않고 운영 등록·조정 데이터로 관리합니다(불변 트리거 없음).
+
+공개 목록(`GET /api/v1/badges`, `GET /api/v1/titles`), 본인 목록(`GET /api/v1/badges/me`, `GET /api/v1/titles/me`), 관리자 등록 표현(`AdminBadge`)에 `rarity`를 포함합니다. 공개 목록은 기존 노출 기준(`ACTIVE`·`PUBLIC`·`launch_flag = true`)을 그대로 적용하며 희귀도별 개수·합계 필드를 두지 않으므로, 미획득 히든 항목은 희귀도로도 희귀도별 개수로도 존재가 드러나지 않습니다. 내부 배지 보상 확인 API(`GET /api/v1/internal/badge-reward-eligibility/{badgeId}`)는 `rarity`를 반환하지 않습니다. "획득자에게만 보이는 희귀도" 표시는 미결로 이번 범위에서 제외합니다.
+
+Flyway V12는 잠금 대기 최대 5초로 두 테이블에 `NOT NULL DEFAULT 'COMMON'` 열과 CHECK 제약만 추가합니다. 기존 행은 다른 열 변경 없이 `COMMON`으로 채워지며, 구버전 애플리케이션은 `rarity` 열을 읽거나 쓰지 않으므로 혼재 실행과 애플리케이션 롤백이 가능합니다.
+
 ## 배지 공개 보상 확인
 
 `GET /api/v1/internal/badge-reward-eligibility/{badgeId}`는 challenge-service가 공개 챌린지를 생성·게시할 때 배지 보상마다 호출합니다(D-V41-105~107). 서비스 토큰(`sub` = `client_id`, 사용자 클레임 없음), `aud: reward-service`, scope `reward.badge:verify`, 허용 목록의 클라이언트를 모두 요구합니다. 토큰 오류는 401, scope 부족·허용되지 않은 클라이언트·사용자 토큰은 403입니다.

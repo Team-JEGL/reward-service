@@ -5,6 +5,7 @@ import com.github.teamjegl.reward.application.RegisterBadge
 import com.github.teamjegl.reward.domain.BadgeDraft
 import com.github.teamjegl.reward.domain.ConditionVisibility
 import com.github.teamjegl.reward.domain.DefinitionStatus
+import com.github.teamjegl.reward.domain.Rarity
 import com.github.teamjegl.reward.domain.newId
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
@@ -61,6 +62,7 @@ class BadgeRegistrationTest
             assertThat(badge.launchFlag).isTrue()
             assertThat(badge.conditionVisibility).isEqualTo(ConditionVisibility.PUBLIC)
             assertThat(badge.maxAwardCount).isEqualTo(1)
+            assertThat(badge.rarity).isEqualTo(Rarity.COMMON)
             assertThat(badge.names).containsEntry("en-US", "Fake")
             assertThat(OpenApiContract.violations("AdminBadge", json.writeValueAsString(badge))).isEmpty()
 
@@ -73,12 +75,14 @@ class BadgeRegistrationTest
                             conditionVisibility = ConditionVisibility.HIDDEN,
                             launchFlag = false,
                             maxAwardCount = null,
+                            rarity = Rarity.LEGENDARY,
                         ),
                     ).also { created.add(it.badgeId) }
             assertThat(unlaunched.launchFlag).isFalse()
             assertThat(unlaunched.status).isEqualTo(DefinitionStatus.INACTIVE)
             assertThat(unlaunched.conditionVisibility).isEqualTo(ConditionVisibility.HIDDEN)
             assertThat(unlaunched.maxAwardCount).isNull()
+            assertThat(unlaunched.rarity).isEqualTo(Rarity.LEGENDARY)
             assertThat(OpenApiContract.violations("AdminBadge", json.writeValueAsString(unlaunched))).isEmpty()
         }
 

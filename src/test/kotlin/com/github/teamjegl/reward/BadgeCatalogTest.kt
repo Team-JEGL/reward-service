@@ -49,6 +49,7 @@ class BadgeCatalogTest
                 assertThat(item["names"]["ko-KR"].asText()).isEqualTo("별")
                 assertThat(item["iconAssetRef"]["id"].asText()).isEqualTo("badge-star")
                 assertThat(item["glowStyleKey"].asText()).isEqualTo("soft")
+                assertThat(item["rarity"].asText()).isEqualTo("COMMON")
                 assertThat(page["hasNext"].asBoolean()).isTrue()
 
                 val next = json.readTree(get("/badges?limit=1&cursor=${page["nextCursor"].asText()}").body())
@@ -90,6 +91,7 @@ class BadgeCatalogTest
             assertThat(item["awardId"].asText()).isEqualTo(first.toString())
             assertThat(item["badgeId"].asText()).isEqualTo(badge.toString())
             assertThat(item["visibility"].asText()).isEqualTo("HIDDEN")
+            assertThat(item["rarity"].asText()).isEqualTo("COMMON")
             assertThat(item["status"].asText()).isEqualTo("INACTIVE")
 
             val path = "/badges/me?limit=1&cursor=${page["nextCursor"].asText()}"

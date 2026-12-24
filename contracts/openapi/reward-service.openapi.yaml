@@ -24,7 +24,7 @@ paths:
     get:
       operationId: listBadgeDefinitions
       summary: 공개 배지 정의 목록 (비로그인 허용)
-      description: ACTIVE이고 condition_visibility가 PUBLIC이며 launch_flag가 켜진 정의만 badgeId 오름차순으로 반환한다. 커서는 같은 조건을 만족하는 정의만 허용하며, 그 밖의 정의(숨김, INACTIVE, 미출시)와 없는 ID는 모두 같은 400 PAGINATION_CURSOR_INVALID를 반환한다. 유효하지 않은 토큰을 제출하면 401을 반환한다.
+      description: ACTIVE이고 condition_visibility가 PUBLIC이며 launch_flag가 켜진 정의만 badgeId 오름차순으로 반환한다. 각 항목에는 희귀도 5단계(rarity, D-V41-76·Duet-D06)가 포함되며, 미획득 히든·INACTIVE·미출시 정의는 목록·희귀도·희귀도별 개수(개수 필드 없음)·커서 어디에서도 드러나지 않는다. 커서는 같은 조건을 만족하는 정의만 허용하며, 그 밖의 정의(숨김, INACTIVE, 미출시)와 없는 ID는 모두 같은 400 PAGINATION_CURSOR_INVALID를 반환한다. 유효하지 않은 토큰을 제출하면 401을 반환한다.
       security:
         - {}
         - platformOidc: []
@@ -70,7 +70,7 @@ paths:
     get:
       operationId: listTitleDefinitions
       summary: 공개 칭호 정의 목록 (비로그인 허용)
-      description: ACTIVE이고 condition_visibility가 PUBLIC이며 launch_flag가 켜진 정의만 titleId 오름차순으로 반환한다. 커서는 같은 조건을 만족하는 정의만 허용하며, 그 밖의 정의(숨김, INACTIVE, 미출시)와 없는 ID는 모두 같은 400 PAGINATION_CURSOR_INVALID를 반환한다. 커서가 가리키는 정의가 조회 사이에 조건에서 벗어나도 같은 400을 반환한다. 유효하지 않은 토큰을 제출하면 401을 반환한다.
+      description: ACTIVE이고 condition_visibility가 PUBLIC이며 launch_flag가 켜진 정의만 titleId 오름차순으로 반환한다. 각 항목에는 희귀도 5단계(rarity, D-V41-76·Duet-D06)가 포함되며, 미획득 히든·INACTIVE·미출시 정의는 목록·희귀도·희귀도별 개수(개수 필드 없음)·커서 어디에서도 드러나지 않는다. 커서는 같은 조건을 만족하는 정의만 허용하며, 그 밖의 정의(숨김, INACTIVE, 미출시)와 없는 ID는 모두 같은 400 PAGINATION_CURSOR_INVALID를 반환한다. 커서가 가리키는 정의가 조회 사이에 조건에서 벗어나도 같은 400을 반환한다. 유효하지 않은 토큰을 제출하면 401을 반환한다.
       security:
         - {}
         - platformOidc: []
@@ -333,6 +333,14 @@ components:
           minLength: 1
           maxLength: 128
       additionalProperties: false
+    DefinitionRarity:
+      type: string
+      enum: [COMMON, UNCOMMON, RARE, EPIC, LEGENDARY]
+      description: |
+        배지·칭호 정의 희귀도 5단계(D-V41-76, Duet-D06): COMMON(일반), UNCOMMON(고급), RARE(희귀), EPIC(영웅), LEGENDARY(전설).
+        공개 목록에는 노출 조건(ACTIVE·PUBLIC·launch_flag)을 만족하는 정의만 포함되며 희귀도별 개수 필드를 두지 않으므로,
+        미획득 히든 항목은 희귀도로도 희귀도별 개수로도 존재가 드러나지 않는다.
+        "획득자에게만 보이는 희귀도" 표시는 미결로 범위에서 제외한다.
     BadgeAppearance:
       description: 배지 Hero 전체에 적용되는 테마와 시각 스타일 메타데이터.
       type: object
@@ -347,6 +355,7 @@ components:
         - borderStyleKey
         - typographyKey
         - names
+        - rarity
         - status
       properties:
         badgeId:
@@ -383,6 +392,8 @@ components:
           description: 로케일별 배지 이름. 빈 객체일 수 있다.
           additionalProperties:
             type: string
+        rarity:
+          $ref: "#/components/schemas/DefinitionRarity"
         status:
           type: string
           enum: [ACTIVE, INACTIVE]
@@ -480,6 +491,7 @@ components:
         - conditionVisibility
         - launchFlag
         - maxAwardCount
+        - rarity
       properties:
         badgeId:
           type: string
@@ -507,6 +519,9 @@ components:
           type: [integer, "null"]
           minimum: 1
           description: 사용자·배지별 최대 지급 건수. null은 무제한. 등록 요청에서 생략하면 1
+        rarity:
+          $ref: "#/components/schemas/DefinitionRarity"
+          description: 정의 희귀도 5단계(D-V41-76, Duet-D06). 등록 요청에서 생략하면 COMMON
       additionalProperties: false
     TitleAppearance:
       description: 닉네임 아래에 표시되는 칭호의 텍스트 스타일 메타데이터.
@@ -518,6 +533,7 @@ components:
         - themeKey
         - ornamentKey
         - names
+        - rarity
         - status
       properties:
         titleId:
@@ -543,6 +559,8 @@ components:
           minProperties: 1
           additionalProperties:
             type: string
+        rarity:
+          $ref: "#/components/schemas/DefinitionRarity"
         status:
           type: string
           enum: [ACTIVE, INACTIVE]

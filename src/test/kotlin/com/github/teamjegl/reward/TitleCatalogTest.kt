@@ -59,6 +59,7 @@ class TitleCatalogTest
             assertThat(item["appearanceVersion"].asInt()).isEqualTo(2)
             assertThat(item["names"]["ko-KR"].asText()).isEqualTo("별")
             assertThat(item["textStyleKey"].asText()).isEqualTo("title-star")
+            assertThat(item["rarity"].asText()).isEqualTo("COMMON")
             assertThat(page["hasNext"].asBoolean()).isTrue()
 
             val continuation = get("/titles?limit=1&cursor=${page["nextCursor"].asText()}")
@@ -107,6 +108,7 @@ class TitleCatalogTest
             val item = page["items"].single()
             assertThat(item["awardId"].asText()).isEqualTo(first.toString())
             assertThat(item["titleId"].asText()).isEqualTo(inactive.toString())
+            assertThat(item["rarity"].asText()).isEqualTo("COMMON")
             assertThat(item["status"].asText()).isEqualTo("INACTIVE")
             assertThat(item["grantedAt"].asText()).endsWith("Z")
             assertThat(page["hasNext"].asBoolean()).isTrue()

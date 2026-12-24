@@ -77,6 +77,7 @@ class JdbcTitleCatalog(
             put("themeKey", row.getString("theme_key"))
             put("ornamentKey", row.getString("ornament_key"))
             put("names", json.readTree(row.getString("names")))
+            put("rarity", row.getString("rarity"))
             put("status", row.getString("status"))
             if (awardId != null) {
                 put("grantedAt", row.getObject("granted_at", OffsetDateTime::class.java).toInstant())
