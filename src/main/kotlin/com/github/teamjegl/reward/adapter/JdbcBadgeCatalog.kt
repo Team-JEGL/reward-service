@@ -27,6 +27,17 @@ class JdbcBadgeCatalog(
             limit,
         )
 
+    /**
+     * Whether [badgeId] may be a public reward: the public listing condition, nothing else. A hidden, inactive,
+     * unlaunched and unknown definition all take the same single primary-key lookup and answer the same false.
+     */
+    fun rewardEligible(badgeId: UUID): Boolean =
+        db
+            .sql("SELECT EXISTS (SELECT 1 FROM badge_definition d WHERE d.id = :id AND $LISTED)")
+            .param("id", badgeId)
+            .query(Boolean::class.javaObjectType)
+            .single()
+
     fun owned(
         userId: UUID,
         after: UUID?,

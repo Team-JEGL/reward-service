@@ -58,6 +58,13 @@ class JdbcBadgeAwardStore(
             .orElse(null)
     }
 
+    override fun launched(badgeId: UUID): Boolean =
+        db
+            .sql("SELECT COALESCE((SELECT launch_flag FROM badge_definition WHERE id = :id), TRUE)")
+            .param("id", badgeId)
+            .query(Boolean::class.javaObjectType)
+            .single()
+
     override fun find(awardId: UUID): BadgeAward? =
         db
             .sql("SELECT * FROM badge_award WHERE id = :id")

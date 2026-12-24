@@ -12,6 +12,7 @@ info:
     지급은 주로 `challenge.participation.completed.v1` 소비로 일어나며 동기 지급 API는 두지 않는다.
     **지급량·레벨 표·최대 레벨·재화 명칭·소비처·정정 정책은 미확정**(D-B01~B06, B11)이므로 스키마 구조만 정의하고 값은 정하지 않는다.
     관리자 지급·정정 API는 정정 정책(D-B11)과 권한 매트릭스(D-B16) 확정 후 추가.
+    서비스 전용 내부 API는 `/api/v1/internal/` 아래에 둔다(배지 공개 보상 확인, D-V41-106). 기존 `point-debits`는 경로를 바꾸지 않는다.
 jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
 servers:
   - url: https://api.platform.invalid
@@ -230,6 +231,55 @@ paths:
                 $ref: "#/components/schemas/Problem"
         "422":
           $ref: "#/components/responses/UnprocessableContent"
+  /api/v1/internal/badge-reward-eligibility/{badgeId}:
+    get:
+      operationId: getBadgeRewardEligibility
+      summary: (서비스 전용) 배지의 공개 보상 사용 가능 여부
+      description: |
+        challenge-service가 공개 챌린지를 생성·게시할 때 배지 보상마다 호출한다(D-V41-105~107). 허용 클라이언트(`REWARD_BADGE_VERIFY_CLIENTS`, 계약상 `svc-challenge`) 전용이며 사용자 토큰으로는 호출할 수 없다. web-bff는 중계하지 않는다.
+        정의가 ACTIVE이고 `condition_visibility`가 PUBLIC이며 `launch_flag`가 켜져 있을 때만 `eligible: true`다. 공개 목록 `GET /api/v1/badges`의 노출 조건과 같다.
+        숨김·INACTIVE·미출시 정의와 없는 ID는 모두 같은 `200 {"badgeId", "eligible": false}`다. 404를 쓰지 않으며 사유를 구분하지 않는다. 상태 코드·본문·헤더가 같고, 모든 경우가 같은 기본 키 조회 한 번으로 판정된다.
+        형식이 잘못된 UUID는 400 `VALIDATION_FAILED`다. 대문자 UUID도 받으며 응답의 `badgeId`는 소문자 정규형이다. 정의의 `code`는 응답에 넣지 않는다.
+      security:
+        - platformOidc:
+            - reward.badge:verify
+      parameters:
+        - name: badgeId
+          in: path
+          required: true
+          description: "배지 정의 ID. 형식만 검사하며, 없는 ID도 `eligible: false`로 응답한다."
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: 판정 결과. 사용 불가 사유를 구분하지 않는다
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BadgeRewardEligibility"
+              examples:
+                eligible:
+                  value:
+                    badgeId: 01a22161-fe80-7000-8000-00000000b001
+                    eligible: true
+                notEligible:
+                  summary: 숨김·INACTIVE·미출시·없는 ID 모두 이 형태
+                  value:
+                    badgeId: 01a22161-fe80-7000-8000-00000000b002
+                    eligible: false
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
   /api/v1/level-policy:
     get:
       operationId: getCurrentLevelPolicy
@@ -401,6 +451,62 @@ components:
           type: [string, "null"]
         hasNext:
           type: boolean
+      additionalProperties: false
+    BadgeRewardEligibility:
+      type: object
+      description: 배지 공개 보상 사용 가능 여부(D-V41-106). 사유 필드를 두지 않는다
+      required:
+        - badgeId
+        - eligible
+      properties:
+        badgeId:
+          type: string
+          format: uuid
+          description: 요청 경로의 badgeId(소문자 정규형)
+        eligible:
+          type: boolean
+          description: ACTIVE·PUBLIC·launch_flag 켜짐일 때만 true
+      additionalProperties: false
+    AdminBadge:
+      type: object
+      description: |
+        관리자 표현의 배지 정의(D-V41-108). 정의 등록(reward 내부 `RegisterBadge`)의 결과이며 저장된 `code`와 `launchFlag`를 포함한다.
+        공개 operation에서는 쓰지 않는다. 관리자 HTTP API는 운영 권한 매트릭스(D-B16)와 함께 후속 범위다.
+      required:
+        - badgeId
+        - code
+        - names
+        - status
+        - conditionVisibility
+        - launchFlag
+        - maxAwardCount
+      properties:
+        badgeId:
+          type: string
+          format: uuid
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9]{1,15}$
+          description: 정의 고유 코드(예 BXX). 테이블마다 고유하고 등록 뒤 바꾸지 않는다. 공개 응답에는 넣지 않는다
+        names:
+          type: object
+          additionalProperties:
+            type: string
+        status:
+          type: string
+          enum: [ACTIVE, INACTIVE]
+        conditionVisibility:
+          type: string
+          enum: [PUBLIC, HIDDEN]
+          description: DB 열 condition_visibility. 등록 요청에서 생략하면 PUBLIC
+        launchFlag:
+          type: boolean
+          default: true
+          description: 출시 여부. 등록 요청에서 생략하면 true. false면 공개 목록·공개 보상에서 빠지고 SYSTEM(ADMIN_GRANT) 지급으로만 줄 수 있다(D-V41-110)
+        maxAwardCount:
+          type: [integer, "null"]
+          minimum: 1
+          description: 사용자·배지별 최대 지급 건수. null은 무제한. 등록 요청에서 생략하면 1
       additionalProperties: false
     TitleAppearance:
       description: 닉네임 아래에 표시되는 칭호의 텍스트 스타일 메타데이터.

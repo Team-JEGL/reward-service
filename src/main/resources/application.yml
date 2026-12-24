@@ -26,3 +26,4 @@ reward:
     issuer: ${REWARD_JWT_ISSUER}
     jwk-set-uri: ${REWARD_JWT_JWK_SET_URI:}
     debit-clients: ${REWARD_DEBIT_CLIENTS:}
+    badge-verify-clients: ${REWARD_BADGE_VERIFY_CLIENTS:}

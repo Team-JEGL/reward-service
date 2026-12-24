@@ -6,6 +6,7 @@ Phase 07의 XP·게임 재화 계정 및 원장 서비스입니다. Java 25, Kot
 | --- | --- |
 | `GET /api/v1/rewards/me`, `/experience-ledger-entries`, `/point-ledger-entries` | 사용자 토큰과 `reward:read` |
 | `POST /api/v1/point-debits` | 허용된 서비스 클라이언트와 `reward.point:debit` |
+| `GET /api/v1/internal/badge-reward-eligibility/{badgeId}` | 허용된 서비스 클라이언트(`REWARD_BADGE_VERIFY_CLIENTS`)와 `reward.badge:verify` |
 | `GET /api/v1/level-policy` | 공개. 레벨 정책이 설정되지 않으면 503 `REWARD_LEVEL_POLICY_UNCONFIGURED` |
 
 차감은 UUID v7 `Idempotency-Key`를 요구합니다. 같은 호출 주체와 키가 처리 중이면 409 `IDEMPOTENCY_REQUEST_IN_PROGRESS`를 반환합니다. 성공한 동일 요청은 기존 원장 항목을 반환하며 입력이 바뀌면 422를 반환합니다. 잔액 부족 등 롤백된 요청의 키는 재시도할 수 있습니다. 원장 항목 자체가 멱등성 기록입니다.
@@ -14,7 +15,7 @@ Phase 07의 XP·게임 재화 계정 및 원장 서비스입니다. Java 25, Kot
 
 레벨 표는 코드에 값을 두지 않고 `reward.level-policy` 설정으로 주입합니다(D-B05 확정 후). 예: `REWARD_LEVELPOLICY_VERSION=1`, `REWARD_LEVELPOLICY_LEVELS_0_LEVEL=1`, `REWARD_LEVELPOLICY_LEVELS_0_REQUIREDTOTALEXPERIENCE=0`. 레벨은 연속이어야 하고 첫 레벨은 0 XP, 필요 XP는 순증가, 최대 레벨은 마지막 항목이며 1 이상이어야 합니다. 일부만 설정했거나 규칙을 어기면 기동에 실패합니다. 정책이 설정되면 요약에 `level`, `levelPolicyVersion`, `nextLevelRequiredTotalExperience`(최대 레벨이면 `null`)를 포함하고 `GET /api/v1/level-policy`가 표를 반환합니다. 정책 미설정 시 요약은 레벨 필드 3개를 생략합니다. OpenAPI의 `RewardSummary`는 설정·미설정 응답을 `oneOf`로 정의합니다. 미설정 상태에서 레벨 표 조회는 503을 반환합니다.
 
-`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `REWARD_JWT_ISSUER`를 환경에서 주입합니다. JWKS는 발급자 메타데이터로 찾으며 `REWARD_JWT_JWK_SET_URI`로 지정할 수 있습니다. `REWARD_DEBIT_CLIENTS`는 쉼표로 나눈 허용 목록으로, 기본값은 빈 목록입니다. `private_key_jwt`는 호출 클라이언트가 auth-service에 토큰을 요청할 때 사용합니다.
+`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `REWARD_JWT_ISSUER`를 환경에서 주입합니다. JWKS는 발급자 메타데이터로 찾으며 `REWARD_JWT_JWK_SET_URI`로 지정할 수 있습니다. `REWARD_DEBIT_CLIENTS`는 쉼표로 나눈 허용 목록으로, 기본값은 빈 목록입니다. `REWARD_BADGE_VERIFY_CLIENTS`는 배지 공개 보상 확인 API의 허용 목록으로, 차감 목록과 따로 두며 기본값은 빈 목록입니다(계약상 `svc-challenge` 하나). `private_key_jwt`는 호출 클라이언트가 auth-service에 토큰을 요청할 때 사용합니다.
 
 Flyway V2는 양수 금액 및 지급·소비 유형 제약을 기존 원장에도 검증합니다. V1 원장에 정정 행(`XP_ADJUSTMENT` 또는 `POINT_ADJUSTMENT`)이 있으면 V2가 실패합니다. 이 경우 마이그레이션을 적용하기 전에 원장 정합성과 처리 방침을 확인해야 합니다.
 
@@ -57,6 +58,28 @@ reward 내부의 `GrantBadge`에 결정된 배지와 수령자, 등급(없으면
 `GET /api/v1/badges`와 `GET /api/v1/titles`는 `ACTIVE`·`PUBLIC`·`launch_flag = true`인 정의만 나열하고, 커서도 같은 조건으로 확인합니다. 숨김, `INACTIVE`, 미출시 정의와 없는 ID의 커서는 모두 같은 400 `PAGINATION_CURSOR_INVALID`를 반환합니다. 공개 상세 조회 엔드포인트는 없습니다. `/me` 목록은 이 조건을 적용하지 않습니다.
 
 Flyway V10은 두 열을 기본값과 함께 추가하므로 기존 정의는 모두 `PUBLIC`·출시 상태로 남아 공개 동작이 바뀌지 않습니다. 마이그레이션에는 정의 시드가 없어 V10이 숨김이나 미출시로 바꾸는 행은 없습니다. 운영 정의의 값은 정의를 등록할 때 정합니다. 공개 목록의 부분 인덱스는 새 조건으로 교체합니다. 롤백은 애플리케이션만 되돌리며, 구버전은 새 열을 읽지 않으므로 숨김·미출시 정의를 다시 노출합니다.
+
+## 정의 code (Flyway V11)
+
+`badge_definition`과 `title_definition`에 정의 고유 코드 `code`(형식 `^[A-Z][A-Z0-9]{1,15}$`)를 둡니다(D-V41-108). 테이블마다 `UNIQUE`이고, 한 번 정한 값은 트리거가 바꾸거나 지우지 못하게 막습니다. 기존 행과 첫 지급이 암묵적으로 등록한 배지 정의에는 코드가 없으므로 열은 NULL을 허용합니다. 운영에서 카탈로그를 등록할 때 코드를 함께 채우며, 모든 행에 값이 생기고 암묵 등록을 없앤 뒤 별도 마이그레이션으로 `NOT NULL`을 추가합니다. 카탈로그 시드(코드 목록, HIDDEN 여부, 조건)는 이 저장소의 마이그레이션·테스트 픽스처에 넣지 않으며, 테스트는 `BXX`·`TXX` 형태의 가짜 값만 씁니다.
+
+`code`는 공개 응답(공개 목록, 배지 공개 보상 확인 API)에 넣지 않습니다. reward 내부 `RegisterBadge`는 배지 정의를 등록하고 관리자 표현 `AdminBadge`(`code`, `launchFlag`, `conditionVisibility`, `maxAwardCount` 포함)를 반환합니다. `launchFlag`는 생략하면 `true`입니다. 같은 ID나 코드가 이미 있으면 거부합니다. 관리자 HTTP API는 운영 권한 매트릭스와 함께 후속 범위입니다.
+
+V11은 열·제약·트리거만 추가하고 기존 값을 바꾸지 않습니다. 잠금 대기는 최대 5초이며, `UNIQUE` 인덱스 생성은 정의 테이블(작은 테이블)을 한 번 읽습니다. 구버전 애플리케이션은 새 열을 읽지 않으므로 혼재 실행과 애플리케이션 롤백이 가능합니다.
+
+## 배지 공개 보상 확인
+
+`GET /api/v1/internal/badge-reward-eligibility/{badgeId}`는 challenge-service가 공개 챌린지를 생성·게시할 때 배지 보상마다 호출합니다(D-V41-105~107). 서비스 토큰(`sub` = `client_id`, 사용자 클레임 없음), `aud: reward-service`, scope `reward.badge:verify`, 허용 목록의 클라이언트를 모두 요구합니다. 토큰 오류는 401, scope 부족·허용되지 않은 클라이언트·사용자 토큰은 403입니다.
+
+응답은 `200 {"badgeId", "eligible"}`와 `Cache-Control: no-store`뿐입니다. ACTIVE·PUBLIC·출시(`launch_flag`)를 모두 만족할 때만 `true`이고, 숨김·INACTIVE·미출시·없는 ID는 같은 기본 키 조회 한 번으로 같은 `false`를 돌려줍니다(상태 코드·본문·헤더 동일, 404 없음). 형식이 잘못된 UUID는 400 `VALIDATION_FAILED`입니다.
+
+## 미출시 배지 지급 제한 (D-V41-110)
+
+`GrantBadge`는 지급 직전에 출처로 판정합니다. `ADMIN_GRANT`(SYSTEM 지급)는 미출시 배지도 지급합니다. `CHALLENGE_COMPLETION`·`LEVEL_INCREASE` 등 자동 지급은 `launch_flag = false`인 배지를 만나면 예외 없이 그 배지만 건너뛰고 `null`을 반환합니다. 같은 트랜잭션의 XP·포인트, Inbox 기록과 다른 배지는 그대로 커밋되며 재시도나 DLT로 가지 않습니다. 예외를 던지고 잡는 방식은 트랜잭션을 rollback-only로 만들기 때문에 쓰지 않습니다.
+
+미출시 판정은 `launch_flag`만 봅니다. 숨김(`condition_visibility`)은 지급 여부에 영향이 없어, 출시된 숨은 배지는 자동 지급할 수 있습니다. 정의가 없는 ID는 첫 지급이 기본값(출시)으로 등록하므로 출시로 봅니다. 자동 지급 경로는 `ADMIN_GRANT` 출처를 빌려 쓰지 않습니다.
+
+건너뛴 건은 배지 ID와 출처로만 INFO 로그(`Skipped unlaunched badge grant`)와 Micrometer 카운터 `reward.badge.grant.skipped`(태그 `reason=UNLAUNCHED`, `source`, `badgeId`)에 남깁니다. `code`는 기록하지 않습니다. 소급 지급은 하지 않습니다. 나중에 출시해도 건너뛴 이벤트로 다시 지급하지 않으며(같은 완료는 Inbox로 중복 제거), 필요하면 운영자가 SYSTEM 지급으로 개별 처리합니다.
 
 ## 칭호 회수
 
