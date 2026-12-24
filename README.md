@@ -78,13 +78,13 @@ V11은 열·제약·트리거만 추가하고 기존 값을 바꾸지 않습니�
    WHERE code IS NULL
    ORDER BY id;
    ```
-2. **비공개 운영 카탈로그 대조 및 1회 `UPDATE`:** 트랜잭션 안에서 `code IS NULL` 조건을 함께 걸어 행마다 정확히 한 번 설정합니다. V11 불변 트리거는 `OLD.code IS NULL`일 때만 최초 설정을 허용하고, 커밋된 뒤에는 수정·`NULL` 초기화를 모두 거부하므로 커밋 전에 대상 ID·코드와 갱신 건수(`1`)를 반드시 재확인합니다.
+2. **비공개 운영 카탈로그 대조 및 1회 `UPDATE`:** 트랜잭션 안에서 `code IS NULL` 조건을 함께 걸어 행마다 정확히 한 번 설정합니다. 같은 `UPDATE`에서 비공개 운영 카탈로그 기준의 `rarity`도 함께 설정해, V12 기본값 `COMMON`이 그대로 남지 않게 합니다. V11 불변 트리거는 `OLD.code IS NULL`일 때만 최초 설정을 허용하며, 커밋 시점이 아니라 `UPDATE` 문을 실행하는 순간 작동합니다. 따라서 한 번 값이 설정된 뒤에는 커밋 전이라도 같은 트랜잭션 안에서 다시 `UPDATE`해 바로잡는 것도 거부됩니다(수정·`NULL` 초기화 모두). 실행 전에 대상 ID·코드·희귀도를 재확인하고, 갱신 건수가 `1`이 아니거나 값이 틀렸으면 `ROLLBACK`한 뒤 처음부터 다시 실행합니다.
    ```sql
    BEGIN;
    UPDATE badge_definition
-   SET code = '<비공개-운영-코드>'
+   SET code = '<비공개-운영-코드>', rarity = '<비공개-운영-희귀도>'
    WHERE id = '<대상-uuid>' AND code IS NULL;
-   -- 갱신 건수가 1인지 확인한 뒤 커밋
+   -- 갱신 건수가 1이고 값이 맞으면 커밋, 아니면 ROLLBACK 후 처음부터 다시 실행
    COMMIT;
    ```
 3. **`NOT NULL` 전환 전제 확인:** 아래 조회 결과가 모두 `0`이고 첫 지급의 암묵 등록을 제거한 애플리케이션 배포가 완료된 뒤, 별도 Flyway 마이그레이션으로 `ALTER TABLE ... ALTER COLUMN code SET NOT NULL`을 적용합니다.
@@ -111,8 +111,8 @@ Flyway V12는 잠금 대기 최대 5초로 두 테이블에 `NOT NULL DEFAULT 'C
 
 자동 지급과 SYSTEM 지급은 진입점부터 분리합니다.
 
-- **자동 지급 (`GrantBadge`):** `CHALLENGE_COMPLETION`·`LEVEL_INCREASE` 등 자동 지급 전용입니다. `ADMIN_GRANT` 출처를 전달하면 구조적으로 거부(`IllegalArgumentException`)하고, non-null UUIDv7 `causationId`를 요구합니다. `launch_flag = false`인 배지를 만나면 예외 없이 그 배지만 건너뛰고 `null`을 반환합니다. 같은 트랜잭션의 XP·포인트, Inbox 기록과 다른 배지는 그대로 커밋되며 재시도나 DLT로 가지 않습니다. 예외를 던지고 잡는 방식은 트랜잭션을 rollback-only로 만들기 때문에 쓰지 않습니다.
-- **SYSTEM 지급 (`GrantSystemBadge`):** `SystemBadgeGrant`를 받아 출처를 `ADMIN_GRANT`로 고정하는 전용 진입점입니다. 미출시 배지도 숨김 여부와 무관하게 지급합니다. 자동 지급 경로는 `GrantSystemBadge`를 주입하지 않아 `ADMIN_GRANT` 오용을 구조로 차단합니다.
+- **자동 지급 (`GrantBadge`):** `CHALLENGE_COMPLETION`·`LEVEL_INCREASE` 등 자동 지급 전용입니다. `ADMIN_GRANT` 출처를 전달하면 런타임 검사(`require`)로 거부(`IllegalArgumentException`)하고, non-null UUIDv7 `causationId`를 요구합니다. `launch_flag = false`인 배지를 만나면 예외 없이 그 배지만 건너뛰고 `null`을 반환합니다. 같은 트랜잭션의 XP·포인트, Inbox 기록과 다른 배지는 그대로 커밋되며 재시도나 DLT로 가지 않습니다. 예외를 던지고 잡는 방식은 트랜잭션을 rollback-only로 만들기 때문에 쓰지 않습니다.
+- **SYSTEM 지급 (`GrantSystemBadge`):** `SystemBadgeGrant`를 받아 출처를 `ADMIN_GRANT`로 고정하는 전용 진입점입니다. 미출시 배지도 숨김 여부와 무관하게 지급합니다. 자동 지급 경로는 `GrantSystemBadge`를 주입하지 않는다는 진입점 분리 규칙으로 `ADMIN_GRANT` 오용을 막습니다. 이는 타입이나 의존성 검사로 강제되는 구조적 차단이 아닙니다. `BadgeGrant`에 `ADMIN_GRANT`를 담아 만들 수 있고 `GrantSystemBadge`도 어느 빈에서나 주입할 수 있으므로, 자동 경로의 실제 방어선은 `GrantBadge`의 런타임 거부입니다.
 
 미출시 판정은 `launch_flag`만 봅니다. 숨김(`condition_visibility`)은 지급 여부에 영향이 없어, 출시된 숨은 배지는 자동 지급할 수 있습니다. 정의가 없는 ID는 첫 지급이 기본값(출시)으로 등록하므로 출시로 봅니다.
 

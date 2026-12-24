@@ -34,10 +34,10 @@ class BadgeGrantMismatch : RuntimeException("Badge grant changed for an existing
 /**
  * Automatic badge grant entry point (challenge completion, level increase, future automatic engines).
  *
- * Rejects [BadgeSourceType.ADMIN_GRANT] so automatic paths cannot borrow the SYSTEM source and bypass the
- * `launch_flag` check (D-V41-110). When a definition is unlaunched, the grant is skipped without throwing so the
- * caller's transaction (XP, points, inbox) commits and is neither retried nor dead-lettered. Skipped grants are not
- * kept for a later retroactive award.
+ * Rejects [BadgeSourceType.ADMIN_GRANT] with a runtime check so automatic paths cannot borrow the SYSTEM source and
+ * bypass the `launch_flag` check (D-V41-110). When a definition is unlaunched, the grant is skipped without throwing
+ * so the caller's transaction (XP, points, inbox) commits and is neither retried nor dead-lettered. Skipped grants are
+ * not kept for a later retroactive award.
  */
 @Service
 class GrantBadge(
@@ -118,9 +118,10 @@ class GrantBadge(
 /**
  * Dedicated entry point for SYSTEM badge grants ([BadgeSourceType.ADMIN_GRANT], D-V41-110).
  *
- * Separating SYSTEM grants into their own service prevents automatic grant paths from injecting or calling the
- * unlaunched-bypassing path. The caller supplies a stable award ID for retries; unlaunched definitions are allowed
- * regardless of `condition_visibility`.
+ * SYSTEM grants live in their own service so automatic grant paths are expected not to inject or call the
+ * unlaunched-bypassing path. This is a convention, not enforced by types or dependency rules; [GrantBadge]'s
+ * runtime rejection of `ADMIN_GRANT` is the actual guard on automatic paths. The caller supplies a stable award ID
+ * for retries; unlaunched definitions are allowed regardless of `condition_visibility`.
  */
 @Service
 class GrantSystemBadge(

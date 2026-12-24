@@ -24,8 +24,9 @@ data class BadgeGrant(
 
 /**
  * Input for a SYSTEM badge grant ([BadgeSourceType.ADMIN_GRANT], D-V41-110). It fixes the source type to
- * `ADMIN_GRANT` and is accepted only by `GrantSystemBadge`, keeping automatic grant paths structurally unable to
- * borrow `ADMIN_GRANT`.
+ * `ADMIN_GRANT` and is accepted only by `GrantSystemBadge`. Automatic grant paths are kept away from `ADMIN_GRANT` by
+ * entry-point separation and `GrantBadge`'s runtime rejection, not by the type system: a [BadgeGrant] can still be
+ * built with `ADMIN_GRANT`.
  */
 data class SystemBadgeGrant(
     val awardId: UUID,

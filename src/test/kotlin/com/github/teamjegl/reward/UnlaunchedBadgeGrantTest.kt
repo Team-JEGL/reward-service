@@ -133,7 +133,7 @@ class UnlaunchedBadgeGrantTest
         }
 
         @Test
-        fun `automatic grant path rejects ADMIN_GRANT structurally`() {
+        fun `automatic grant path rejects ADMIN_GRANT at runtime`() {
             val badge = define(hidden = false, launched = false)
             val grant = grant(badge, BadgeSourceType.ADMIN_GRANT)
 
