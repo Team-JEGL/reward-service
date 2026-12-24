@@ -6,17 +6,16 @@ import com.github.teamjegl.reward.application.BADGE_AWARD_TOPIC
 import com.github.teamjegl.reward.application.BadgeGrantMismatch
 import com.github.teamjegl.reward.application.CompletionReward
 import com.github.teamjegl.reward.application.CompletionRewardMismatch
-import com.github.teamjegl.reward.application.GrantBadge
 import com.github.teamjegl.reward.application.GrantCompletionReward
+import com.github.teamjegl.reward.application.GrantSystemBadge
 import com.github.teamjegl.reward.application.RewardService
 import com.github.teamjegl.reward.domain.Asset
 import com.github.teamjegl.reward.domain.BadgeAward
-import com.github.teamjegl.reward.domain.BadgeGrant
-import com.github.teamjegl.reward.domain.BadgeSourceType
 import com.github.teamjegl.reward.domain.BadgeVisibility
 import com.github.teamjegl.reward.domain.Change
 import com.github.teamjegl.reward.domain.Mutation
 import com.github.teamjegl.reward.domain.Source
+import com.github.teamjegl.reward.domain.SystemBadgeGrant
 import com.github.teamjegl.reward.domain.newId
 import org.apache.kafka.clients.admin.Admin
 import org.apache.kafka.clients.admin.AlterConfigOp
@@ -77,7 +76,7 @@ class RewardKafkaTest {
     private lateinit var grants: GrantCompletionReward
 
     @Autowired
-    private lateinit var badges: GrantBadge
+    private lateinit var systemBadges: GrantSystemBadge
 
     @Autowired
     private lateinit var db: JdbcClient
@@ -340,13 +339,13 @@ class RewardKafkaTest {
     fun `admin awards count toward the challenge limit`() {
         val user = newId()
         val badge = newId()
-        val admin = BadgeGrant(newId(), badge, user, null, BadgeVisibility.PUBLIC, BadgeSourceType.ADMIN_GRANT, newId())
-        assertThat(badges.grant(admin)).isNotNull()
+        val admin = SystemBadgeGrant(newId(), badge, user, null, BadgeVisibility.PUBLIC, newId())
+        assertThat(systemBadges.grant(admin)).isNotNull()
         grants.grant(CompletionReward(newId(), newId(), user, experience = 0, points = 0, badgeIds = setOf(badge)))
 
         assertThat(challengeAwards(user, badge)).isEmpty()
-        assertThat(badges.grant(admin.copy(awardId = newId()))).isNull()
-        assertThat(badges.grant(admin)?.grant).isEqualTo(admin)
+        assertThat(systemBadges.grant(admin.copy(awardId = newId()))).isNull()
+        assertThat(systemBadges.grant(admin)?.grant).isEqualTo(admin.toBadgeGrant())
         assertThat(outboxCount(admin.awardId.toString())).isEqualTo(1)
     }
 
@@ -416,19 +415,18 @@ class RewardKafkaTest {
     @Test
     fun `publishes one compatible badge event for repeated grants`() {
         val request =
-            BadgeGrant(
+            SystemBadgeGrant(
                 awardId = newId(),
                 badgeId = newId(),
                 userId = newId(),
                 tier = null,
                 visibility = BadgeVisibility.PUBLIC,
-                sourceType = BadgeSourceType.ADMIN_GRANT,
                 sourceId = newId(),
             )
         defineBadge(request.badgeId, null)
         val key = request.awardId.toString()
         transaction.executeWithoutResult {
-            badges.grant(request)
+            systemBadges.grant(request)
             it.setRollbackOnly()
         }
         assertThat(outboxCount(key)).isZero()
@@ -439,7 +437,7 @@ class RewardKafkaTest {
                 List(2) {
                     executor.submit<BadgeAward?> {
                         check(start.await(10, TimeUnit.SECONDS))
-                        badges.grant(request)
+                        systemBadges.grant(request)
                     }
                 }
             start.countDown()
@@ -449,9 +447,9 @@ class RewardKafkaTest {
         } finally {
             executor.shutdownNow()
         }
-        assertThrows<BadgeGrantMismatch> { badges.grant(request.copy(visibility = BadgeVisibility.HIDDEN)) }
-        assertThrows<BadgeGrantMismatch> { badges.grant(request.copy(userId = newId())) }
-        assertThat(badges.grant(request.copy(awardId = newId()))?.sequence).isEqualTo(2)
+        assertThrows<BadgeGrantMismatch> { systemBadges.grant(request.copy(visibility = BadgeVisibility.HIDDEN)) }
+        assertThrows<BadgeGrantMismatch> { systemBadges.grant(request.copy(userId = newId())) }
+        assertThat(systemBadges.grant(request.copy(awardId = newId()))?.sequence).isEqualTo(2)
         val record = resultRecords(key, 1, listOf(BADGE_AWARD_TOPIC)).single()
         val event = RewardEventContract.verify(record, "badge.award.granted.v1", "award", null, null)
         RewardEventContract.verifyEnvelope110(event)

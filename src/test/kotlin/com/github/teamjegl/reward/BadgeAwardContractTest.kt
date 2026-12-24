@@ -3,11 +3,15 @@ package com.github.teamjegl.reward
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.github.teamjegl.reward.application.BadgeAwardStore
 import com.github.teamjegl.reward.application.GrantBadge
+import com.github.teamjegl.reward.application.GrantSystemBadge
 import com.github.teamjegl.reward.application.RewardResultEvent
+import com.github.teamjegl.reward.application.SKIPPED_BADGE_GRANTS
 import com.github.teamjegl.reward.domain.BadgeAward
 import com.github.teamjegl.reward.domain.BadgeGrant
 import com.github.teamjegl.reward.domain.BadgeSourceType
 import com.github.teamjegl.reward.domain.BadgeVisibility
+import com.github.teamjegl.reward.domain.SystemBadgeGrant
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -26,20 +30,20 @@ class BadgeAwardContractTest {
         val json = RewardEventContract.json
         val fixture = json.readTree(File("contracts/events/examples/badge.award.granted.v1/valid-reward-producer.json"))
         val data = fixture.path("data")
-        val grant =
-            BadgeGrant(
+        val systemGrant =
+            SystemBadgeGrant(
                 UUID.fromString(data.path("awardId").asText()),
                 UUID.fromString(data.path("badgeId").asText()),
                 UUID.fromString(data.path("userId").asText()),
                 null,
                 BadgeVisibility.PUBLIC,
-                BadgeSourceType.ADMIN_GRANT,
                 UUID.fromString(data.at("/source/id").asText()),
             )
+        val grant = systemGrant.toBadgeGrant()
         val store = mock(BadgeAwardStore::class.java)
         `when`(store.insert(grant)).thenReturn(BadgeAward(grant, 1, Instant.parse(fixture.path("time").asText())))
         val events = mutableListOf<RewardResultEvent>()
-        GrantBadge(store, outbox = { events.add(it) }).grant(grant)
+        GrantSystemBadge(store, outbox = { events.add(it) }).grant(systemGrant)
 
         val emitted = events.single()
         val record =
@@ -58,13 +62,34 @@ class BadgeAwardContractTest {
     }
 
     @Test
-    fun `event sourced grants require valid causation before persistence`() {
+    fun `automatic grant path rejects ADMIN_GRANT and invalid causation before persistence`() {
         val id = UUID.fromString("01a22161-fe80-7000-8000-00000000a001")
-        val grant = BadgeGrant(id, id, id, "example-tier", BadgeVisibility.HIDDEN, BadgeSourceType.LEVEL_INCREASE, id)
+        val levelGrant =
+            BadgeGrant(id, id, id, "example-tier", BadgeVisibility.HIDDEN, BadgeSourceType.LEVEL_INCREASE, id)
+        val adminGrant = levelGrant.copy(sourceType = BadgeSourceType.ADMIN_GRANT)
         val store = mock(BadgeAwardStore::class.java)
         val service = GrantBadge(store, outbox = { error("Unexpected outbox append") })
-        assertThrows<IllegalArgumentException> { service.grant(grant) }
-        assertThrows<IllegalArgumentException> { service.grant(grant, UUID.randomUUID()) }
+        assertThrows<IllegalArgumentException> { service.grant(levelGrant, UUID.randomUUID()) }
+        assertThrows<IllegalArgumentException> { service.grant(adminGrant, id) }
         verifyNoInteractions(store)
+    }
+
+    @Test
+    fun `injected meter registry receives skipped unlaunched badge counts`() {
+        val id = UUID.fromString("01a22161-fe80-7000-8000-00000000a001")
+        val grant = BadgeGrant(id, id, id, null, BadgeVisibility.PUBLIC, BadgeSourceType.LEVEL_INCREASE, id)
+        val store = mock(BadgeAwardStore::class.java)
+        `when`(store.launched(id)).thenReturn(false)
+        val registry = SimpleMeterRegistry()
+        val service = GrantBadge(store, outbox = { error("Unexpected outbox append") }, meters = registry)
+
+        assertThat(service.grant(grant, id)).isNull()
+        assertThat(
+            registry
+                .find(SKIPPED_BADGE_GRANTS)
+                .tags("reason", "UNLAUNCHED", "source", BadgeSourceType.LEVEL_INCREASE.name, "badgeId", id.toString())
+                .counter()
+                ?.count(),
+        ).isEqualTo(1.0)
     }
 }

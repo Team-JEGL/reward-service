@@ -67,6 +67,32 @@ Flyway V10은 두 열을 기본값과 함께 추가하므로 기존 정의는 �
 
 V11은 열·제약·트리거만 추가하고 기존 값을 바꾸지 않습니다. 잠금 대기는 최대 5초이며, `UNIQUE` 인덱스 생성은 정의 테이블(작은 테이블)을 한 번 읽습니다. 구버전 애플리케이션은 새 열을 읽지 않으므로 혼재 실행과 애플리케이션 롤백이 가능합니다.
 
+### 암묵 등록된 정의의 `code` 운영 SQL 채우기 절차
+
+첫 지급이 정의를 암묵 등록(`INSERT INTO badge_definition (id) ...`)한 행이나 V11 이전 기존 행은 `code`가 `NULL`입니다. `RegisterBadge`는 이미 등록된 ID를 충돌(`BadgeDefinitionConflict`)로 거부하므로, 이러한 행의 `code`는 애플리케이션 등록 경로가 아니라 운영 SQL로 한 번만 채웁니다. 실제 배지·칭호 코드 목록은 공개 저장소에 두지 않고 비공개 운영 카탈로그에서만 참조합니다(D-V41-108).
+
+1. **대상 조회:** `code`가 비어 있는 정의를 확인합니다(칭호는 `title_definition`을 같은 방식으로 확인).
+   ```sql
+   SELECT id, status, condition_visibility, launch_flag
+   FROM badge_definition
+   WHERE code IS NULL
+   ORDER BY id;
+   ```
+2. **비공개 운영 카탈로그 대조 및 1회 `UPDATE`:** 트랜잭션 안에서 `code IS NULL` 조건을 함께 걸어 행마다 정확히 한 번 설정합니다. V11 불변 트리거는 `OLD.code IS NULL`일 때만 최초 설정을 허용하고, 커밋된 뒤에는 수정·`NULL` 초기화를 모두 거부하므로 커밋 전에 대상 ID·코드와 갱신 건수(`1`)를 반드시 재확인합니다.
+   ```sql
+   BEGIN;
+   UPDATE badge_definition
+   SET code = '<비공개-운영-코드>'
+   WHERE id = '<대상-uuid>' AND code IS NULL;
+   -- 갱신 건수가 1인지 확인한 뒤 커밋
+   COMMIT;
+   ```
+3. **`NOT NULL` 전환 전제 확인:** 아래 조회 결과가 모두 `0`이고 첫 지급의 암묵 등록을 제거한 애플리케이션 배포가 완료된 뒤, 별도 Flyway 마이그레이션으로 `ALTER TABLE ... ALTER COLUMN code SET NOT NULL`을 적용합니다.
+   ```sql
+   SELECT count(*) FROM badge_definition WHERE code IS NULL;
+   SELECT count(*) FROM title_definition WHERE code IS NULL;
+   ```
+
 ## 배지 공개 보상 확인
 
 `GET /api/v1/internal/badge-reward-eligibility/{badgeId}`는 challenge-service가 공개 챌린지를 생성·게시할 때 배지 보상마다 호출합니다(D-V41-105~107). 서비스 토큰(`sub` = `client_id`, 사용자 클레임 없음), `aud: reward-service`, scope `reward.badge:verify`, 허용 목록의 클라이언트를 모두 요구합니다. 토큰 오류는 401, scope 부족·허용되지 않은 클라이언트·사용자 토큰은 403입니다.
@@ -75,11 +101,14 @@ V11은 열·제약·트리거만 추가하고 기존 값을 바꾸지 않습니�
 
 ## 미출시 배지 지급 제한 (D-V41-110)
 
-`GrantBadge`는 지급 직전에 출처로 판정합니다. `ADMIN_GRANT`(SYSTEM 지급)는 미출시 배지도 지급합니다. `CHALLENGE_COMPLETION`·`LEVEL_INCREASE` 등 자동 지급은 `launch_flag = false`인 배지를 만나면 예외 없이 그 배지만 건너뛰고 `null`을 반환합니다. 같은 트랜잭션의 XP·포인트, Inbox 기록과 다른 배지는 그대로 커밋되며 재시도나 DLT로 가지 않습니다. 예외를 던지고 잡는 방식은 트랜잭션을 rollback-only로 만들기 때문에 쓰지 않습니다.
+자동 지급과 SYSTEM 지급은 진입점부터 분리합니다.
 
-미출시 판정은 `launch_flag`만 봅니다. 숨김(`condition_visibility`)은 지급 여부에 영향이 없어, 출시된 숨은 배지는 자동 지급할 수 있습니다. 정의가 없는 ID는 첫 지급이 기본값(출시)으로 등록하므로 출시로 봅니다. 자동 지급 경로는 `ADMIN_GRANT` 출처를 빌려 쓰지 않습니다.
+- **자동 지급 (`GrantBadge`):** `CHALLENGE_COMPLETION`·`LEVEL_INCREASE` 등 자동 지급 전용입니다. `ADMIN_GRANT` 출처를 전달하면 구조적으로 거부(`IllegalArgumentException`)하고, non-null UUIDv7 `causationId`를 요구합니다. `launch_flag = false`인 배지를 만나면 예외 없이 그 배지만 건너뛰고 `null`을 반환합니다. 같은 트랜잭션의 XP·포인트, Inbox 기록과 다른 배지는 그대로 커밋되며 재시도나 DLT로 가지 않습니다. 예외를 던지고 잡는 방식은 트랜잭션을 rollback-only로 만들기 때문에 쓰지 않습니다.
+- **SYSTEM 지급 (`GrantSystemBadge`):** `SystemBadgeGrant`를 받아 출처를 `ADMIN_GRANT`로 고정하는 전용 진입점입니다. 미출시 배지도 숨김 여부와 무관하게 지급합니다. 자동 지급 경로는 `GrantSystemBadge`를 주입하지 않아 `ADMIN_GRANT` 오용을 구조로 차단합니다.
 
-건너뛴 건은 배지 ID와 출처로만 INFO 로그(`Skipped unlaunched badge grant`)와 Micrometer 카운터 `reward.badge.grant.skipped`(태그 `reason=UNLAUNCHED`, `source`, `badgeId`)에 남깁니다. `code`는 기록하지 않습니다. 소급 지급은 하지 않습니다. 나중에 출시해도 건너뛴 이벤트로 다시 지급하지 않으며(같은 완료는 Inbox로 중복 제거), 필요하면 운영자가 SYSTEM 지급으로 개별 처리합니다.
+미출시 판정은 `launch_flag`만 봅니다. 숨김(`condition_visibility`)은 지급 여부에 영향이 없어, 출시된 숨은 배지는 자동 지급할 수 있습니다. 정의가 없는 ID는 첫 지급이 기본값(출시)으로 등록하므로 출시로 봅니다.
+
+건너뛴 건은 배지 ID와 출처로만 INFO 로그(`Skipped unlaunched badge grant`)와 Micrometer 카운터 `reward.badge.grant.skipped`(태그 `reason=UNLAUNCHED`, `source`, `badgeId`)에 남깁니다. `code`는 기록하지 않습니다. `GrantBadge`는 `ObjectProvider<MeterRegistry>`로 Spring 컨텍스트의 `MeterRegistry` 빈이 있으면 우선 주입받고 없으면 `Metrics.globalRegistry`로 폴백합니다. 플랫폼 공통 지표 수집 스택(Actuator·Prometheus/OTLP 백엔드·엔드포인트 접근 정책 및 OCI 메모리 예산 Q-28)이 아직 서비스 전반에 도입되지 않았으므로 `reward-service` 단독으로 Actuator나 수집 레지스트리를 추가하지 않습니다. 그 전까지는 INFO 로그로 D-V41-110 기록 요건을 충족하며, 추후 서비스 공통 `MeterRegistry` 빈을 도입하면 코드 변경 없이 카운터가 수집됩니다. 소급 지급은 하지 않습니다. 나중에 출시해도 건너뛴 이벤트로 다시 지급하지 않으며(같은 완료는 Inbox로 중복 제거), 필요하면 운영자가 SYSTEM 지급으로 개별 처리합니다.
 
 ## 칭호 회수
 

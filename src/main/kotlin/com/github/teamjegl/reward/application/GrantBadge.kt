@@ -4,11 +4,14 @@ import com.github.teamjegl.reward.domain.BadgeAward
 import com.github.teamjegl.reward.domain.BadgeGrant
 import com.github.teamjegl.reward.domain.BadgeSourceType
 import com.github.teamjegl.reward.domain.BadgeVisibility
+import com.github.teamjegl.reward.domain.SystemBadgeGrant
 import com.github.teamjegl.reward.domain.newId
 import com.github.teamjegl.reward.domain.requireUuidV7
 import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Metrics
 import org.slf4j.LoggerFactory
+import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
@@ -28,52 +31,49 @@ interface BadgeAwardStore {
 
 class BadgeGrantMismatch : RuntimeException("Badge grant changed for an existing award ID")
 
+/**
+ * Automatic badge grant entry point (challenge completion, level increase, future automatic engines).
+ *
+ * Rejects [BadgeSourceType.ADMIN_GRANT] so automatic paths cannot borrow the SYSTEM source and bypass the
+ * `launch_flag` check (D-V41-110). When a definition is unlaunched, the grant is skipped without throwing so the
+ * caller's transaction (XP, points, inbox) commits and is neither retried nor dead-lettered. Skipped grants are not
+ * kept for a later retroactive award.
+ */
 @Service
 class GrantBadge(
     private val store: BadgeAwardStore,
     private val outbox: RewardOutbox,
     private val meters: MeterRegistry = Metrics.globalRegistry,
 ) {
+    @Autowired
+    constructor(
+        store: BadgeAwardStore,
+        outbox: RewardOutbox,
+        meters: ObjectProvider<MeterRegistry>,
+    ) : this(store, outbox, meters.getIfAvailable { Metrics.globalRegistry })
+
     private val logger = LoggerFactory.getLogger(javaClass)
 
     /**
-     * The policy-owning caller supplies a stable award ID for retries of one award.
-     *
-     * Only a SYSTEM grant ([BadgeSourceType.ADMIN_GRANT]) may award an unlaunched badge (D-V41-110). Every automatic
-     * source skips it and returns null without throwing, so the caller's transaction (XP, points, inbox) still
-     * commits and is neither retried nor dead-lettered. The check reads `launch_flag` only; a hidden condition never
-     * affects whether a badge can be granted. Skipped grants are not kept for a later retroactive award.
+     * Awards a badge from an automatic source. The policy-owning caller supplies a stable award ID for retries and a
+     * non-null UUIDv7 [causationId]. Reads `launch_flag` only; `condition_visibility` never blocks automatic grants.
      */
     @Transactional
     fun grant(
         request: BadgeGrant,
-        causationId: UUID? = null,
+        causationId: UUID,
         correlationId: UUID? = null,
     ): BadgeAward? {
-        require(request.sourceType == BadgeSourceType.ADMIN_GRANT || causationId != null)
-        causationId?.let(::requireUuidV7)
+        require(request.sourceType != BadgeSourceType.ADMIN_GRANT) {
+            "SYSTEM badge grants must use GrantSystemBadge"
+        }
+        requireUuidV7(causationId)
         correlationId?.let(::requireUuidV7)
-        if (request.sourceType != BadgeSourceType.ADMIN_GRANT && !store.launched(request.badgeId)) {
+        if (!store.launched(request.badgeId)) {
             skipUnlaunched(request)
             return null
         }
-        return record(request, causationId, correlationId)
-    }
-
-    private fun record(
-        request: BadgeGrant,
-        causationId: UUID?,
-        correlationId: UUID?,
-    ): BadgeAward? {
-        val award = store.insert(request)
-        if (award == null) {
-            val existing = store.find(request.awardId)
-            if (existing != null && existing.grant != request) throw BadgeGrantMismatch()
-            return existing
-        }
-
-        publish(award, causationId, correlationId)
-        return award
+        return recordBadgeAward(store, outbox, request, causationId, correlationId)
     }
 
     @Transactional
@@ -113,42 +113,85 @@ class GrantBadge(
                 request.badgeId.toString(),
             ).increment()
     }
+}
 
-    private fun publish(
-        award: BadgeAward,
-        causationId: UUID?,
-        correlationId: UUID?,
-    ) {
-        val request = award.grant
-        val eventId = newId()
-        val time = award.grantedAt.toString()
-        val envelope =
-            buildMap {
-                put("specversion", "1.0")
-                put("id", eventId)
-                put("type", BADGE_AWARD_TYPE)
-                put("source", "/badge-service")
-                put("subject", "award/${request.awardId}")
-                put("time", time)
-                put("datacontenttype", "application/json")
-                put("dataschema", "urn:team-jegl:contracts:badge-service:event:$BADGE_AWARD_TYPE")
-                put("partitionkey", request.awardId)
-                causationId?.let { put("causationid", it) }
-                correlationId?.let { put("correlationid", it) }
-                put(
-                    "data",
-                    mapOf(
-                        "awardId" to request.awardId,
-                        "badgeId" to request.badgeId,
-                        "userId" to request.userId,
-                        "tier" to request.tier,
-                        "badgeVisibility" to request.visibility.name,
-                        "awardSequence" to award.sequence,
-                        "source" to mapOf("type" to request.sourceType.name, "id" to request.sourceId),
-                        "grantedAt" to time,
-                    ),
-                )
-            }
-        outbox.append(RewardResultEvent(eventId, BADGE_AWARD_TOPIC, request.awardId, award.grantedAt, envelope))
+/**
+ * Dedicated entry point for SYSTEM badge grants ([BadgeSourceType.ADMIN_GRANT], D-V41-110).
+ *
+ * Separating SYSTEM grants into their own service prevents automatic grant paths from injecting or calling the
+ * unlaunched-bypassing path. The caller supplies a stable award ID for retries; unlaunched definitions are allowed
+ * regardless of `condition_visibility`.
+ */
+@Service
+class GrantSystemBadge(
+    private val store: BadgeAwardStore,
+    private val outbox: RewardOutbox,
+) {
+    @Transactional
+    fun grant(
+        request: SystemBadgeGrant,
+        causationId: UUID? = null,
+        correlationId: UUID? = null,
+    ): BadgeAward? {
+        causationId?.let(::requireUuidV7)
+        correlationId?.let(::requireUuidV7)
+        return recordBadgeAward(store, outbox, request.toBadgeGrant(), causationId, correlationId)
     }
+}
+
+private fun recordBadgeAward(
+    store: BadgeAwardStore,
+    outbox: RewardOutbox,
+    request: BadgeGrant,
+    causationId: UUID?,
+    correlationId: UUID?,
+): BadgeAward? {
+    val award = store.insert(request)
+    if (award == null) {
+        val existing = store.find(request.awardId)
+        if (existing != null && existing.grant != request) throw BadgeGrantMismatch()
+        return existing
+    }
+
+    publishBadgeAward(outbox, award, causationId, correlationId)
+    return award
+}
+
+private fun publishBadgeAward(
+    outbox: RewardOutbox,
+    award: BadgeAward,
+    causationId: UUID?,
+    correlationId: UUID?,
+) {
+    val request = award.grant
+    val eventId = newId()
+    val time = award.grantedAt.toString()
+    val envelope =
+        buildMap {
+            put("specversion", "1.0")
+            put("id", eventId)
+            put("type", BADGE_AWARD_TYPE)
+            put("source", "/badge-service")
+            put("subject", "award/${request.awardId}")
+            put("time", time)
+            put("datacontenttype", "application/json")
+            put("dataschema", "urn:team-jegl:contracts:badge-service:event:$BADGE_AWARD_TYPE")
+            put("partitionkey", request.awardId)
+            causationId?.let { put("causationid", it) }
+            correlationId?.let { put("correlationid", it) }
+            put(
+                "data",
+                mapOf(
+                    "awardId" to request.awardId,
+                    "badgeId" to request.badgeId,
+                    "userId" to request.userId,
+                    "tier" to request.tier,
+                    "badgeVisibility" to request.visibility.name,
+                    "awardSequence" to award.sequence,
+                    "source" to mapOf("type" to request.sourceType.name, "id" to request.sourceId),
+                    "grantedAt" to time,
+                ),
+            )
+        }
+    outbox.append(RewardResultEvent(eventId, BADGE_AWARD_TOPIC, request.awardId, award.grantedAt, envelope))
 }
