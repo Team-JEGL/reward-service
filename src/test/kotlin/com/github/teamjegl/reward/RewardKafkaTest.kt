@@ -350,6 +350,43 @@ class RewardKafkaTest {
         assertThat(outboxCount(admin.awardId.toString())).isEqualTo(1)
     }
 
+    @Test
+    fun `a delivered completion skips an unlaunched badge without retry or dead letter`() {
+        val user = newId()
+        val badge = newId()
+        db
+            .sql("INSERT INTO badge_definition (id, status, launch_flag) VALUES (?, 'ACTIVE', FALSE)")
+            .param(badge)
+            .update()
+        val record =
+            completionRecord(
+                userId = "$user",
+                rewards = """[{"kind":"BADGE","badgeId":"$badge"},{"kind":"EXPERIENCE","amount":4},
+                    {"kind":"POINT","amount":6}]""",
+            )
+        val failures = AtomicInteger()
+        errorHandler.setRetryListeners(
+            RetryListener { failed, _, _ -> if (failed.value() == record.value()) failures.incrementAndGet() },
+        )
+        try {
+            brokerAdmin().use { admin ->
+                val source = send(record)
+                await().atMost(Duration.ofSeconds(30)).untilAsserted {
+                    assertThat(committedOffset(admin, source)).isGreaterThan(source.offset())
+                }
+            }
+        } finally {
+            errorHandler.setRetryListeners()
+            db.sql("DELETE FROM badge_definition WHERE id = ?").param(badge).update()
+        }
+
+        assertThat(failures.get()).isZero()
+        assertThat(inboxCount(record)).isEqualTo(1)
+        assertThat(service.summary(user).totalExperience).isEqualTo(4)
+        assertThat(service.summary(user).pointBalance).isEqualTo(6)
+        assertThat(challengeAwards(user, badge)).isEmpty()
+    }
+
     private fun defineBadge(
         badge: UUID,
         limit: Int?,

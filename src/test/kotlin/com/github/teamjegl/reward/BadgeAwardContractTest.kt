@@ -39,7 +39,7 @@ class BadgeAwardContractTest {
         val store = mock(BadgeAwardStore::class.java)
         `when`(store.insert(grant)).thenReturn(BadgeAward(grant, 1, Instant.parse(fixture.path("time").asText())))
         val events = mutableListOf<RewardResultEvent>()
-        GrantBadge(store) { events.add(it) }.grant(grant)
+        GrantBadge(store, outbox = { events.add(it) }).grant(grant)
 
         val emitted = events.single()
         val record =
@@ -62,7 +62,7 @@ class BadgeAwardContractTest {
         val id = UUID.fromString("01a22161-fe80-7000-8000-00000000a001")
         val grant = BadgeGrant(id, id, id, "example-tier", BadgeVisibility.HIDDEN, BadgeSourceType.LEVEL_INCREASE, id)
         val store = mock(BadgeAwardStore::class.java)
-        val service = GrantBadge(store) { error("Unexpected outbox append") }
+        val service = GrantBadge(store, outbox = { error("Unexpected outbox append") })
         assertThrows<IllegalArgumentException> { service.grant(grant) }
         assertThrows<IllegalArgumentException> { service.grant(grant, UUID.randomUUID()) }
         verifyNoInteractions(store)

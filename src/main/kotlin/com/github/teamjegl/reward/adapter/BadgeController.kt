@@ -3,9 +3,12 @@ package com.github.teamjegl.reward.adapter
 import com.github.teamjegl.reward.domain.RewardFailure
 import com.github.teamjegl.reward.domain.parseId
 import com.github.teamjegl.reward.domain.valid
+import org.springframework.http.CacheControl
+import org.springframework.http.ResponseEntity
 import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.security.oauth2.jwt.Jwt
 import org.springframework.web.bind.annotation.GetMapping
+import org.springframework.web.bind.annotation.PathVariable
 import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import java.util.Base64
@@ -30,6 +33,22 @@ class BadgeController(
         page(cursor, limit, "awardId") { after, size ->
             catalog.owned(parseId(checkNotNull(jwt.subject)), after, size)
         }
+
+    /**
+     * Service-only check whether a badge may be a public challenge reward (D-V41-106). Every unusable case answers
+     * the same 200 body and headers; the reason is never revealed and the definition code is never returned.
+     */
+    @GetMapping("/api/v1/internal/badge-reward-eligibility/{badgeId}")
+    fun rewardEligibility(
+        @PathVariable badgeId: String,
+    ): ResponseEntity<BadgeRewardEligibility> {
+        valid(canonicalUuid.matches(badgeId))
+        val id = UUID.fromString(badgeId)
+        return ResponseEntity
+            .ok()
+            .cacheControl(CacheControl.noStore())
+            .body(BadgeRewardEligibility(id, catalog.rewardEligible(id)))
+    }
 
     private fun page(
         cursor: String?,
@@ -58,7 +77,16 @@ class BadgeController(
         } catch (_: IllegalArgumentException) {
             throw RewardFailure("PAGINATION_CURSOR_INVALID")
         }
+
+    private companion object {
+        val canonicalUuid = Regex("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+    }
 }
+
+data class BadgeRewardEligibility(
+    val badgeId: UUID,
+    val eligible: Boolean,
+)
 
 data class BadgePage(
     val items: List<Map<String, Any?>>,

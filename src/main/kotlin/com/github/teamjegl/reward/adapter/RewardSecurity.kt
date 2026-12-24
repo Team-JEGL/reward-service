@@ -29,6 +29,7 @@ data class RewardSecurityProperties(
     val issuer: String,
     val jwkSetUri: String = "",
     val debitClients: Set<String> = emptySet(),
+    val badgeVerifyClients: Set<String> = emptySet(),
 )
 
 @Configuration(proxyBeanMethods = false)
@@ -82,6 +83,9 @@ class RewardSecurity(
                 it
                     .requestMatchers(HttpMethod.POST, "/api/v1/point-debits")
                     .access(access("reward.point:debit") { jwt -> serviceToken(jwt, settings.debitClients) })
+                it
+                    .requestMatchers(HttpMethod.GET, "/api/v1/internal/badge-reward-eligibility/*")
+                    .access(access("reward.badge:verify") { jwt -> serviceToken(jwt, settings.badgeVerifyClients) })
                 it.anyRequest().denyAll()
             }.oauth2ResourceServer {
                 it.jwt { }
