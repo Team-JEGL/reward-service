@@ -3,12 +3,14 @@ package com.github.teamjegl.reward
 import com.github.teamjegl.reward.application.CompletionReward
 import com.github.teamjegl.reward.application.GrantBadge
 import com.github.teamjegl.reward.application.GrantCompletionReward
+import com.github.teamjegl.reward.application.GrantSystemBadge
 import com.github.teamjegl.reward.application.RewardService
 import com.github.teamjegl.reward.application.SKIPPED_BADGE_GRANTS
 import com.github.teamjegl.reward.domain.Asset
 import com.github.teamjegl.reward.domain.BadgeGrant
 import com.github.teamjegl.reward.domain.BadgeSourceType
 import com.github.teamjegl.reward.domain.BadgeVisibility
+import com.github.teamjegl.reward.domain.SystemBadgeGrant
 import com.github.teamjegl.reward.domain.newId
 import io.micrometer.core.instrument.Metrics
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
@@ -16,6 +18,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.extension.ExtendWith
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
@@ -28,8 +31,9 @@ import java.sql.Types
 import java.util.UUID
 
 /**
- * D-V41-110: only a SYSTEM grant (ADMIN_GRANT) may award an unlaunched badge. Automatic grants skip it without an
- * exception, so the rest of the same transaction commits, and nothing is kept for a retroactive award.
+ * D-V41-110: only a SYSTEM grant (ADMIN_GRANT via [GrantSystemBadge]) may award an unlaunched badge. Automatic grants
+ * skip it without an exception, so the rest of the same transaction commits, and nothing is kept for a retroactive
+ * award.
  */
 @SpringBootTest
 @ExtendWith(OutputCaptureExtension::class)
@@ -39,6 +43,7 @@ class UnlaunchedBadgeGrantTest
         private val db: JdbcClient,
         private val completions: GrantCompletionReward,
         private val badges: GrantBadge,
+        private val systemBadges: GrantSystemBadge,
         private val rewards: RewardService,
     ) {
         private val meters = SimpleMeterRegistry()
@@ -128,15 +133,24 @@ class UnlaunchedBadgeGrantTest
         }
 
         @Test
+        fun `automatic grant path rejects ADMIN_GRANT structurally`() {
+            val badge = define(hidden = false, launched = false)
+            val grant = grant(badge, BadgeSourceType.ADMIN_GRANT)
+
+            assertThrows<IllegalArgumentException> { badges.grant(grant, causationId = newId()) }
+            assertThat(awards(grant.userId)).isEmpty()
+        }
+
+        @Test
         fun `a SYSTEM grant awards unlaunched badges, hidden or not`() {
             listOf(false, true).forEach { hidden ->
                 val badge = define(hidden = hidden, launched = false)
-                val grant = grant(badge, BadgeSourceType.ADMIN_GRANT)
+                val request = SystemBadgeGrant(newId(), badge, newId(), null, BadgeVisibility.PUBLIC, newId())
 
-                val award = badges.grant(grant)
+                val award = systemBadges.grant(request)
 
-                assertThat(award?.grant).isEqualTo(grant)
-                assertThat(awards(grant.userId)).containsExactly(badge)
+                assertThat(award?.grant).isEqualTo(request.toBadgeGrant())
+                assertThat(awards(request.userId)).containsExactly(badge)
                 assertThat(skipped(badge, BadgeSourceType.ADMIN_GRANT)).isZero()
             }
         }

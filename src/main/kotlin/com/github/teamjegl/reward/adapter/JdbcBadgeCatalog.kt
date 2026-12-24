@@ -89,6 +89,7 @@ class JdbcBadgeCatalog(
             put("borderStyleKey", row.getString("border_style_key"))
             put("typographyKey", row.getString("typography_key"))
             put("names", json.readTree(row.getString("names")))
+            put("rarity", row.getString("rarity"))
             put("status", row.getString("status"))
             if (awardId != null) {
                 put("visibility", row.getString("visibility"))

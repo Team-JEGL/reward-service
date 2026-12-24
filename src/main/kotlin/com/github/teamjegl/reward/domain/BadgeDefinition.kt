@@ -7,9 +7,19 @@ enum class DefinitionStatus { ACTIVE, INACTIVE }
 /** Whether a definition may be shown before it is earned (`condition_visibility`). */
 enum class ConditionVisibility { PUBLIC, HIDDEN }
 
+/** Five-tier definition rarity shared by badges and titles (D-V41-76, Duet-D06). */
+enum class Rarity {
+    COMMON,
+    UNCOMMON,
+    RARE,
+    EPIC,
+    LEGENDARY,
+}
+
 /**
  * An operator's request to register a badge definition (D-V41-108). [code] is required, unique per table and never
- * changes afterwards. [launchFlag] is optional and defaults to launched, like the column default.
+ * changes afterwards. [launchFlag] defaults to launched and [rarity] defaults to [Rarity.COMMON], matching the
+ * column defaults.
  */
 data class BadgeDraft(
     val code: String,
@@ -18,6 +28,7 @@ data class BadgeDraft(
     val conditionVisibility: ConditionVisibility = ConditionVisibility.PUBLIC,
     val launchFlag: Boolean = true,
     val maxAwardCount: Int? = 1,
+    val rarity: Rarity = Rarity.COMMON,
     val badgeId: UUID = newId(),
 ) {
     init {
@@ -36,6 +47,7 @@ data class AdminBadge(
     val conditionVisibility: ConditionVisibility,
     val launchFlag: Boolean,
     val maxAwardCount: Int?,
+    val rarity: Rarity,
 )
 
 val DEFINITION_CODE = Regex("^[A-Z][A-Z0-9]{1,15}$")
