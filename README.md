@@ -156,8 +156,9 @@ flag는 정확히 `true`일 때만 켜집니다. 누락·빈 값·`TRUE`·`yes` 
 
 ### Flyway V13 배포와 롤백
 
-V13은 `badge_award`에 회수 열(모두 NULL 허용, 기본값 없음, 카탈로그 변경만)과 `revocation_id` 유니크 인덱스를 추가하고, `admin_audit_record` 테이블을 만듭니다. 기존 지급 건은 모두 활성 상태로 남습니다.
+V13은 `badge_award`에 회수 열(모두 NULL 허용, 기본값 없음)과 `revocation_id` 유니크 인덱스를 추가하고, `admin_audit_record` 테이블을 만듭니다. 기존 지급 건은 모두 활성 상태로 남습니다.
 
+- 무중단 적용: V13은 Flyway 트랜잭션 하나로 실행합니다. 첫 `ALTER TABLE`이 `badge_award`에 `ACCESS EXCLUSIVE` 잠금을 잡고 마이그레이션이 끝날 때까지 유지하므로, 그동안 이 테이블의 쓰기뿐 아니라 읽기(`/badges/me`, 배지 지급 포함)도 막힙니다. 열 추가 자체는 카탈로그만 바꾸지만, 같은 문장에서 추가하는 CHECK 제약(`reason_code`, `badge_award_revocation_complete`, `NOT VALID` 없음)은 기존 행 전체를 검증하는 스캔을 하고, 이어지는 `revocation_id` 유니크 인덱스 생성(`CONCURRENTLY` 없음)도 테이블 전체를 읽습니다. `admin_audit_record`는 새 테이블이라 잠금 영향이 없습니다. 잠금 대기는 최대 5초(`lock_timeout = '5s'`)이며, 시간 초과 시 차단 트랜잭션이 끝난 뒤 다시 적용합니다. 지급 이력이 커진 뒤라면 CHECK 제약을 `NOT VALID`로 추가한 뒤 별도로 `VALIDATE CONSTRAINT`하고, 인덱스를 `CONCURRENTLY`로 미리 만드는 비트랜잭션 마이그레이션으로 나눕니다.
 - 혼재 실행: 구버전은 회수 열을 읽지 않으므로 V13 스키마에서 동작합니다. 다만 구버전은 회수된 지급 건을 `/badges/me`에 보여 주고 `max_award_count`에 포함하므로, flag는 모든 인스턴스가 새 버전이 된 뒤 켭니다.
 - 롤백: flag를 끄고 애플리케이션만 되돌립니다. 이벤트가 이미 발행되었을 수 있으므로 회수 열·감사 기록은 지우지 않습니다.
 

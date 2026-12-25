@@ -1,6 +1,9 @@
 SET LOCAL lock_timeout = '5s';
 
--- Nullable columns without defaults are catalog-only changes. Every existing award stays active.
+-- Runs in one Flyway transaction. The first ALTER takes ACCESS EXCLUSIVE on badge_award until commit, blocking reads
+-- and writes; waiting for it is capped by lock_timeout above. Nullable columns without defaults are catalog-only
+-- changes, but the CHECK constraints (not NOT VALID) scan every existing row and the unique index (not CONCURRENTLY)
+-- reads the whole table. Every existing award stays active.
 -- The revocation evidence ID is not stored here: it lives only in admin_audit_record (D-V41-59).
 ALTER TABLE badge_award
     ADD COLUMN revocation_id UUID,

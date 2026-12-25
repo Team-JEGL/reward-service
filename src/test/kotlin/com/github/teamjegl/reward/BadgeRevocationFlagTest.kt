@@ -22,6 +22,8 @@ import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.springframework.transaction.PlatformTransactionManager
+import java.lang.reflect.Proxy
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -79,6 +81,20 @@ class BadgeRevocationFlagTest
         }
 
         @Test
+        fun `flag off fails before a transaction or connection is opened`() {
+            val revoke =
+                RevokeBadge(
+                    untouched(),
+                    untouched(),
+                    untouched(),
+                    BadgeRevocationFlag("false"),
+                    untouched<PlatformTransactionManager>(),
+                )
+            val request = BadgeRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId())
+            assertThrows<BadgeRevocationDisabled> { revoke.revoke(request, BadgeRevocationActor(newId(), newId())) }
+        }
+
+        @Test
         fun `flag off answers the same for every award, known or not`() {
             val awards = listOf(grant("PUBLIC"), grant("HIDDEN"), newId())
             val answers =
@@ -94,6 +110,12 @@ class BadgeRevocationFlagTest
             assertThat(count("SELECT count(*) FROM outbox_event WHERE payload LIKE '%badge.award.revoked.v1%'"))
                 .isZero()
         }
+
+        /** A collaborator that fails the test on any call, including the transaction manager's getTransaction. */
+        private inline fun <reified T : Any> untouched(): T =
+            Proxy.newProxyInstance(T::class.java.classLoader, arrayOf(T::class.java)) { _, method, _ ->
+                throw AssertionError("${T::class.simpleName}.${method.name} called while the flag is OFF")
+            } as T
 
         private fun count(sql: String) = db.sql(sql).query(Int::class.java).single()
 

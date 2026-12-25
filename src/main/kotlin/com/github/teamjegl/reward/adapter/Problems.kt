@@ -8,6 +8,8 @@ import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
+import org.springframework.beans.ConversionNotSupportedException
+import org.springframework.beans.TypeMismatchException
 import org.springframework.core.Ordered
 import org.springframework.core.annotation.Order
 import org.springframework.http.HttpStatus
@@ -20,7 +22,11 @@ import tools.jackson.databind.ObjectMapper
 import java.util.Locale
 import java.util.UUID
 
-/** Runs before Spring's built-in problem details handler so every error carries the platform `code`. */
+/**
+ * Runs before Spring's built-in problem details handler so every error carries the platform `code`. Spring answers
+ * most request errors through [ErrorResponse]; the rest keep its status here: a parameter that cannot be converted
+ * (`?limit=abc`) and an unreadable body are 400, a missing converter stays 500.
+ */
 @RestControllerAdvice
 @Order(Ordered.HIGHEST_PRECEDENCE)
 class Problems(
@@ -52,7 +58,11 @@ class Problems(
                     Problem(HttpStatus.UNPROCESSABLE_CONTENT.value(), "IDEMPOTENCY_KEY_MISMATCH")
                 }
 
-                is HttpMessageNotReadableException -> {
+                is ConversionNotSupportedException -> {
+                    Problem(500, "INTERNAL_ERROR")
+                }
+
+                is TypeMismatchException, is HttpMessageNotReadableException -> {
                     Problem(400, "VALIDATION_FAILED")
                 }
 

@@ -7,7 +7,8 @@ import org.springframework.beans.factory.annotation.Value
 import org.springframework.dao.DuplicateKeyException
 import org.springframework.stereotype.Component
 import org.springframework.stereotype.Service
-import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Instant
 import java.util.UUID
 
@@ -29,7 +30,7 @@ class BadgeRevocationDisabled : RuntimeException("Badge revocation is disabled")
  */
 @Component
 class BadgeRevocationFlag(
-    @param:Value("\${$BADGE_REVOCATION_FLAG:false}") raw: String,
+    @Value("\${$BADGE_REVOCATION_FLAG:false}") raw: String,
 ) {
     val enabled: Boolean = raw.trim() == "true"
 }
@@ -79,18 +80,28 @@ class RevokeBadge(
     private val outbox: RewardOutbox,
     private val audit: AdminAuditStore,
     private val flag: BadgeRevocationFlag,
+    transactionManager: PlatformTransactionManager,
 ) {
+    private val transactions = TransactionTemplate(transactionManager)
+
     /**
      * Revokes one award. The award update, its `badge.award.revoked.v1` Outbox record and the audit record commit
      * together. Revoking an already revoked award returns the stored result without a new event or audit record.
-     * Nothing is read or written while the flag is OFF.
+     * The flag is checked before the transaction starts, so while it is OFF no connection is taken and nothing is read
+     * or written.
      */
-    @Transactional
     fun revoke(
         request: BadgeRevocationRequest,
         actor: BadgeRevocationActor,
     ): BadgeAward {
         if (!flag.enabled) throw BadgeRevocationDisabled()
+        return checkNotNull(transactions.execute { revokeInTransaction(request, actor) })
+    }
+
+    private fun revokeInTransaction(
+        request: BadgeRevocationRequest,
+        actor: BadgeRevocationActor,
+    ): BadgeAward {
         store.findByRevocationId(request.revocationId)?.let { replayed ->
             return replay(replayed, request)
         }
