@@ -2,6 +2,7 @@ package com.github.teamjegl.reward.application
 
 import com.github.teamjegl.reward.domain.BadgeAward
 import com.github.teamjegl.reward.domain.BadgeGrant
+import com.github.teamjegl.reward.domain.BadgeRevocationRequest
 import com.github.teamjegl.reward.domain.BadgeSourceType
 import com.github.teamjegl.reward.domain.BadgeVisibility
 import com.github.teamjegl.reward.domain.SystemBadgeGrant
@@ -27,6 +28,11 @@ interface BadgeAwardStore {
     fun launched(badgeId: UUID): Boolean
 
     fun find(awardId: UUID): BadgeAward?
+
+    fun findByRevocationId(revocationId: UUID): BadgeAward?
+
+    /** Moves an active award to its terminal state. Returns null when the award is missing or already revoked. */
+    fun revoke(request: BadgeRevocationRequest): BadgeAward?
 }
 
 class BadgeGrantMismatch : RuntimeException("Badge grant changed for an existing award ID")

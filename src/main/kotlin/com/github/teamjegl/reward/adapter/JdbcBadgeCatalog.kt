@@ -47,11 +47,13 @@ class JdbcBadgeCatalog(
             """
             SELECT d.*, a.badge_id, a.id AS award_id, a.visibility, a.tier, a.granted_at
             FROM badge_award a JOIN badge_definition d ON d.id = a.badge_id
-            WHERE a.user_id = :userId
+            WHERE a.user_id = :userId AND a.revoked_at IS NULL
             """.trimIndent(),
             "a.id",
             after,
             limit,
+            // A cursor stays valid when its award is revoked between pages.
+            cursorSql = "SELECT 1 FROM badge_award a WHERE a.user_id = :userId AND a.id = :after",
         ) { it.param("userId", userId) }
 
     private fun page(
@@ -59,11 +61,12 @@ class JdbcBadgeCatalog(
         key: String,
         after: UUID?,
         limit: Int,
+        cursorSql: String = "$baseSql AND $key = :after",
         bind: (JdbcClient.StatementSpec) -> JdbcClient.StatementSpec = { it },
     ): List<Map<String, Any?>> {
         if (after != null) {
             val exists =
-                bind(db.sql("SELECT EXISTS ($baseSql AND $key = :after)"))
+                bind(db.sql("SELECT EXISTS ($cursorSql)"))
                     .param("after", after)
                     .query(Boolean::class.javaObjectType)
                     .single()

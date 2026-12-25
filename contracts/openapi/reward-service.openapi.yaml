@@ -46,7 +46,7 @@ paths:
     get:
       operationId: listMyBadges
       summary: 내 지급 배지 목록
-      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 배지를 awardId 오름차순으로 반환하며 숨김 지급과 INACTIVE 정의를 포함한다. 정의의 condition_visibility와 launch_flag는 적용하지 않는다.
+      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 배지를 awardId 오름차순으로 반환하며 숨김 지급과 INACTIVE 정의를 포함한다. 회수된 지급 건은 제외하며, 회수된 지급 건의 awardId 커서는 계속 유효하다. 정의의 condition_visibility와 launch_flag는 적용하지 않는다.
       security:
         - platformOidc:
             - reward:read
@@ -280,6 +280,71 @@ paths:
           $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
+  /api/v1/admin/badge-awards/{awardId}/revocations:
+    post:
+      operationId: revokeBadgeAward
+      summary: (관리자) 배지 지급 건 회수
+      description: |
+        근거 ID가 필수인 관리자 회수(D-V41-59). `badge:manage`가 있고 이번 인증에 MFA(`amr`에 `mfa`)가 포함된 사용자 토큰만 호출할 수 있다.
+        MFA가 없으면 403 `AUTH_MFA_REQUIRED`다. 지급 건 단위로 회수하며, 다시 지급하면 새 awardId를 쓴다.
+        회수, `badge.award.revoked.v1` Outbox 기록, V41-C2 감사 기록을 한 트랜잭션으로 확정한다. `evidenceId`는 감사 기록에만 두고
+        이벤트와 응답에 싣지 않는다. 사유 코드는 `OPERATOR_REVOKED`, `POLICY_VIOLATION`만 받는다(`DEFINITION_DEACTIVATED`는 정의 비활성화 흐름 전용).
+        같은 `revocationId`로 같은 요청을 다시 보내거나 이미 회수된 지급 건을 다른 `revocationId`로 회수하면 이벤트 없이 기존 결과를 돌려준다.
+        같은 `revocationId`에 다른 지급 건·사유·근거 ID를 보내면 422 `IDEMPOTENCY_KEY_MISMATCH`다.
+        응답과 오류 응답은 정의의 공개 여부·출시 여부·희귀도·code를 담지 않으며 배지 종류와 관계없이 같은 형태다.
+        flag `reward.badge.revocation.enabled`(기본 OFF)가 꺼져 있으면 지급 건 존재와 관계없이 503 `BADGE_REVOCATION_DISABLED`다.
+      x-pending-decision:
+        - D-B16
+      security:
+        - platformOidc:
+            - badge:manage
+      parameters:
+        - name: awardId
+          in: path
+          required: true
+          description: 회수할 지급 건(소문자 UUID v7)
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/BadgeRevocationRequest"
+      responses:
+        "200":
+          description: 회수 결과(처음 회수와 재요청 모두)
+          headers:
+            Cache-Control:
+              required: true
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BadgeRevocationResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: 지급 건 없음 (BADGE_AWARD_NOT_FOUND)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
+        "422":
+          $ref: "#/components/responses/UnprocessableContent"
+        "503":
+          description: 배지 회수 flag OFF (BADGE_REVOCATION_DISABLED)
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/Problem"
   /api/v1/level-policy:
     get:
       operationId: getCurrentLevelPolicy
@@ -477,6 +542,52 @@ components:
         eligible:
           type: boolean
           description: ACTIVE·PUBLIC·launch_flag 켜짐일 때만 true
+      additionalProperties: false
+    BadgeRevocationRequest:
+      type: object
+      required:
+        - revocationId
+        - reasonCode
+        - evidenceId
+      properties:
+        revocationId:
+          type: string
+          format: uuid
+          description: 회수 멱등 키(UUID v7). 이벤트의 data.revocationId
+        reasonCode:
+          type: string
+          enum:
+            - OPERATOR_REVOKED
+            - POLICY_VIOLATION
+        evidenceId:
+          type: string
+          format: uuid
+          description: 회수 근거(제재·판결 등) ID(UUID v7). 감사 기록에만 남는다
+      additionalProperties: false
+    BadgeRevocationResult:
+      type: object
+      description: 회수 결과. 배지 정의 속성을 담지 않는다
+      required:
+        - awardId
+        - revocationId
+        - reasonCode
+        - revokedAt
+      properties:
+        awardId:
+          type: string
+          format: uuid
+        revocationId:
+          type: string
+          format: uuid
+          description: 이 지급 건을 실제로 회수한 요청의 revocationId
+        reasonCode:
+          type: string
+          enum:
+            - OPERATOR_REVOKED
+            - POLICY_VIOLATION
+            - DEFINITION_DEACTIVATED
+        revokedAt:
+          $ref: "#/components/schemas/Instant"
       additionalProperties: false
     AdminBadge:
       type: object

@@ -14,10 +14,12 @@ internal object RewardEventContract {
     val json = ObjectMapper()
     private val factory =
         JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012) { builder ->
-            val titleEnvelope =
-                checkNotNull(javaClass.getResourceAsStream("/schemas/cloudevent-envelope-1.5.0.schema.json"))
-                    .use { json.readTree(it) }
-            val envelopes = listOf(schema("cloudevent-envelope"), titleEnvelope)
+            val promoted =
+                listOf("1.5.0", "1.6.0").map { version ->
+                    checkNotNull(javaClass.getResourceAsStream("/schemas/cloudevent-envelope-$version.schema.json"))
+                        .use { json.readTree(it) }
+                }
+            val envelopes = listOf(schema("cloudevent-envelope")) + promoted
             builder.schemaLoaders { loader ->
                 loader.schemas(envelopes.associate { it.path("\$id").asText() to it.toString() })
             }
@@ -103,5 +105,21 @@ class RewardEventContractTest {
         }
         assertThat(revoked.at("/properties/data/properties/version/const").asInt()).isEqualTo(2)
         assertThat(granted.at("/properties/data/properties/version/const").asInt()).isEqualTo(1)
+    }
+
+    @Test
+    fun `badge revoked schema comes from common contracts 1_7_0 and shares the granted topic and key`() {
+        assertThat(File("contracts/events/schemas/badge.award.revoked.v1.schema.json")).doesNotExist()
+        val granted = RewardEventContract.schema("badge.award.granted.v1")
+        val revoked = RewardEventContract.schema("badge.award.revoked.v1")
+        assertThat(revoked.path("\$id").asText())
+            .isEqualTo("urn:team-jegl:contracts:badge-service:event:badge.award.revoked.v1")
+        assertThat(revoked.at("/allOf/0/\$ref").asText())
+            .isEqualTo("urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.6.0")
+        assertThat(revoked.path("x-topic")).isEqualTo(granted.path("x-topic"))
+        assertThat(revoked.path("x-partition-key")).isEqualTo(granted.path("x-partition-key"))
+        assertThat(revoked.at("/properties/source/const").asText()).isEqualTo("/badge-service")
+        assertThat(revoked.at("/properties/data/properties/version/const").asInt()).isEqualTo(2)
+        assertThat(revoked.at("/properties/data/additionalProperties").asBoolean(true)).isFalse()
     }
 }

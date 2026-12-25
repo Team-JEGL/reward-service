@@ -1,10 +1,15 @@
 package com.github.teamjegl.reward.adapter
 
+import com.github.teamjegl.reward.application.BadgeAwardNotFound
+import com.github.teamjegl.reward.application.BadgeRevocationDisabled
+import com.github.teamjegl.reward.application.BadgeRevocationMismatch
 import com.github.teamjegl.reward.domain.RewardFailure
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
 import org.slf4j.event.Level
+import org.springframework.core.Ordered
+import org.springframework.core.annotation.Order
 import org.springframework.http.HttpStatus
 import org.springframework.http.MediaType
 import org.springframework.http.converter.HttpMessageNotReadableException
@@ -15,7 +20,9 @@ import tools.jackson.databind.ObjectMapper
 import java.util.Locale
 import java.util.UUID
 
+/** Runs before Spring's built-in problem details handler so every error carries the platform `code`. */
 @RestControllerAdvice
+@Order(Ordered.HIGHEST_PRECEDENCE)
 class Problems(
     private val mapper: ObjectMapper,
 ) {
@@ -31,6 +38,18 @@ class Problems(
             when (failure) {
                 is RewardFailure -> {
                     Problem(rewardStatus(failure.code), failure.code)
+                }
+
+                is BadgeRevocationDisabled -> {
+                    Problem(HttpStatus.SERVICE_UNAVAILABLE.value(), "BADGE_REVOCATION_DISABLED")
+                }
+
+                is BadgeAwardNotFound -> {
+                    Problem(HttpStatus.NOT_FOUND.value(), "BADGE_AWARD_NOT_FOUND")
+                }
+
+                is BadgeRevocationMismatch -> {
+                    Problem(HttpStatus.UNPROCESSABLE_CONTENT.value(), "IDEMPOTENCY_KEY_MISMATCH")
                 }
 
                 is HttpMessageNotReadableException -> {
