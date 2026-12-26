@@ -27,7 +27,8 @@ reward:
     jwk-set-uri: ${REWARD_JWT_JWK_SET_URI:}
     debit-clients: ${REWARD_DEBIT_CLIENTS:}
     badge-verify-clients: ${REWARD_BADGE_VERIFY_CLIENTS:}
-    # Default OFF. Turn on only after the user-service badge revocation consumer (DL-U03) is deployed.
+  # Default OFF. Turn on only after user-service runs its badge revocation consumer (DL-U03) with
+  # USER_BADGE_REVOCATION_CONSUMER_ENABLED=true; otherwise it commits and drops the revocation events.
   badge:
     revocation:
       enabled: ${REWARD_BADGE_REVOCATION_ENABLED:false}

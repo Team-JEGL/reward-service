@@ -25,8 +25,8 @@ class BadgeRevocationDisabled : RuntimeException("Badge revocation is disabled")
 /**
  * Gate for badge revocation and its `badge.award.revoked.v1` publication. Default OFF: only an explicit `true` turns
  * it on, and a missing or malformed value stays OFF (V41-C2). Turn it on only after the user-service revocation
- * consumer (DL-U03) is deployed; until then user-service commits unknown `badge.award.events` types and a revocation
- * published earlier is lost.
+ * consumer (DL-U03) is deployed and its own flag (`USER_BADGE_REVOCATION_CONSUMER_ENABLED`, default OFF) is on; until
+ * then user-service commits the revocation without applying it and the event is lost.
  */
 @Component
 class BadgeRevocationFlag(

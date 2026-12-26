@@ -141,7 +141,7 @@ V9는 `title_award`에 회수 열(모두 NULL 허용, 기본값 없음)을 추�
 
 > **flag: `reward.badge.revocation.enabled` (환경 변수 `REWARD_BADGE_REVOCATION_ENABLED`), 기본 OFF.**
 >
-> **배포 순서 주의:** user-service의 배지 회수 소비자(DL-U03)를 먼저 배포한 뒤에 이 flag를 켭니다. 지금 user-service는 `badge.award.events`에서 `badge.award.granted.v1` 이외의 타입을 무시하고 오프셋을 커밋하므로, 순서가 바뀌면 그 사이에 발행된 `badge.award.revoked.v1`이 유실됩니다.
+> **활성화 순서 주의:** user-service의 배지 회수 소비자(DL-U03)를 모든 인스턴스에 배포하고 `USER_BADGE_REVOCATION_CONSUMER_ENABLED=true`(기본 OFF)까지 적용한 뒤에 이 flag를 켭니다. 소비자 flag가 꺼져 있으면 user-service는 `badge.award.revoked.v1`을 적용하지 않고 오프셋을 커밋하므로, 배포만 하고 발행을 켜면 그 사이의 회수 이벤트가 유실됩니다. 끌 때는 반대로 이 flag를 먼저 끕니다.
 
 flag는 정확히 `true`일 때만 켜집니다. 누락·빈 값·`TRUE`·`yes` 등 다른 값은 모두 OFF입니다(V41-C2). OFF이면 `RevokeBadge`가 DB를 읽거나 쓰기 전에 거부하므로 회수·이벤트·감사 기록이 하나도 생기지 않고, HTTP API는 지급 건 존재와 관계없이 같은 503 `BADGE_REVOCATION_DISABLED`를 반환합니다. 회수만 하고 발행을 미루는 상태는 두지 않습니다(user-service가 모르는 회수 상태가 생기지 않도록).
 
