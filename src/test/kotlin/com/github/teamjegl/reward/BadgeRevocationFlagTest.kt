@@ -103,7 +103,10 @@ class BadgeRevocationFlagTest
                     untouched<PlatformTransactionManager>(),
                 )
             val request = BadgeRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId())
-            assertThrows<BadgeRevocationDisabled> { revoke.revoke(request, RevocationActor(newId(), newId())) }
+            val actor = RevocationActor(newId(), newId())
+            assertThrows<BadgeRevocationDisabled> { revoke.revoke(request, actor) }
+            val deactivate = DeactivateBadge(untouched(), revoke, BadgeRevocationFlag("false"), untouched(), 1)
+            assertThrows<BadgeRevocationDisabled> { deactivate.deactivate(newId(), newId(), newId(), actor) }
         }
 
         @Test

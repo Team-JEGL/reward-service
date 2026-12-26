@@ -11,7 +11,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer
 import java.io.File
 
 object TestDatabase {
-    private val postgres = PostgreSQLContainer("postgres:17.7-alpine").apply { start() }
+    // Every cached Spring context keeps its own pool on this one container, which exceeds the default 100 connections.
+    private val postgres =
+        PostgreSQLContainer("postgres:17.7-alpine")
+            .apply { setCommand("postgres", "-c", "fsync=off", "-c", "max_connections=300") }
+            .apply { start() }
 
     fun register(registry: DynamicPropertyRegistry) {
         registry.add("spring.datasource.url", postgres::getJdbcUrl)

@@ -178,7 +178,7 @@ reward 내부의 `DeactivateBadge`는 `DeactivateTitle`과 같은 방식입니�
 - 새 지급 차단은 `status`가 아니라 V14의 `badge_definition.deactivated_at`으로 판정합니다. 배지 지급은 원래 `status`를 보지 않고, 첫 지급이 암묵 등록한 정의는 기본값이 `INACTIVE`이므로 `status`로 막으면 기존 지급이 중단됩니다. 기존 정의는 `NULL`로 남아 지급 동작이 바뀌지 않습니다.
 - 비활성화한 배지는 자동 지급과 SYSTEM 지급 모두 상한 도달과 같이 예외 없이 건너뜁니다(`null`). 같은 완료의 XP·포인트와 다른 배지는 그대로 지급합니다. 진행 중이던 지급은 먼저 커밋된 뒤 함께 회수됩니다.
 - `deactivated_at`이 있으면 `status`를 `ACTIVE`로 바꿀 수 없습니다(CHECK). 다시 쓰려면 운영자가 `deactivated_at`을 함께 비워야 하며, 이미 회수된 지급 건은 되살아나지 않습니다.
-- 무중단 적용: V14는 작은 정의 테이블에 `ACCESS EXCLUSIVE` 잠금을 잡고, `badge_award` 인덱스를 만드는 동안(`CONCURRENTLY` 없음) 이 테이블의 쓰기를 막습니다. 잠금 대기는 최대 5초입니다.
+- 무중단 적용: V14는 Flyway 트랜잭션 하나로 실행합니다. `badge_definition`의 `ACCESS EXCLUSIVE` 잠금을 `badge_award` 인덱스 생성(`CONCURRENTLY` 없음)이 끝날 때까지 유지하므로, 그동안 `badge_award` 쓰기뿐 아니라 배지 정의를 읽는 공개 목록·`/badges/me`·공개 보상 확인도 막힙니다. 지급 이력이 커진 뒤라면 인덱스를 `CONCURRENTLY`로 미리 만드는 비트랜잭션 마이그레이션으로 나눕니다. 잠금 대기는 최대 5초입니다.
 - 혼재 실행: 구버전은 `deactivated_at`을 보지 않고 지급하므로, 비활성화는 모든 인스턴스가 새 버전이 된 뒤 실행합니다. 애플리케이션을 롤백하면 비활성화한 배지가 다시 지급될 수 있습니다.
 
 ## 본인 컬렉션의 "회수됨" 표시 (D-V41-59)

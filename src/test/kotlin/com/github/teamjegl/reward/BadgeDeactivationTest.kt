@@ -31,6 +31,7 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.transaction.PlatformTransactionManager
+import org.springframework.transaction.TransactionDefinition
 import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 import java.util.concurrent.Executors
@@ -134,7 +135,7 @@ class BadgeDeactivationTest
                             val award = grant(badge)
                             val result =
                                 executor.submit<Int> { deactivation().deactivate(badge, cause, evidence, actor) }
-                            awaitBlockedDeactivation()
+                            awaitBlocked("deactivated_at = COALESCE")
                             award to result
                         },
                     )
@@ -142,6 +143,26 @@ class BadgeDeactivationTest
                 val revocation = store.find(inFlight.grant.awardId)!!.revocation!!
                 assertThat(revocation.reason).isEqualTo(DEFINITION_DEACTIVATED)
             }
+        }
+
+        @Test
+        fun `a grant that waits for a deactivation in flight is skipped`() {
+            val badge = newId()
+            grant(badge)
+            Executors.newSingleThreadExecutor().use { executor ->
+                val waiting =
+                    checkNotNull(
+                        TransactionTemplate(transactionManager).execute {
+                            assertThat(store.deactivate(badge)).isTrue()
+                            val result = executor.submit<BadgeAward?> { grantSystemBadge.grant(systemGrant(badge)) }
+                            // Either the implicit definition registration or the award insert waits.
+                            awaitBlocked("INSERT INTO badge_")
+                            result
+                        },
+                    )
+                assertThat(waiting.get(10, TimeUnit.SECONDS)).isNull()
+            }
+            assertThat(count("SELECT count(*) FROM badge_award")).isEqualTo(1)
         }
 
         @Test
@@ -188,14 +209,19 @@ class BadgeDeactivationTest
         private fun deactivation(batchSize: Int = 500) =
             DeactivateBadge(store, revokeBadge, BadgeRevocationFlag("true"), transactionManager, batchSize)
 
-        /** Waits until the deactivation's definition update is blocked by the open grant transaction. */
-        private fun awaitBlockedDeactivation() {
+        /**
+         * Waits until another session's [statement] is blocked by the caller's open transaction. Each poll uses its
+         * own transaction, because PostgreSQL keeps the first pg_stat_activity snapshot for the rest of a transaction.
+         */
+        private fun awaitBlocked(statement: String) {
             val waiting =
                 "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' " +
-                    "AND query LIKE '%deactivated_at = COALESCE%' AND pid <> pg_backend_pid()"
+                    "AND query LIKE '%$statement%' AND pid <> pg_backend_pid()"
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-            while (count(waiting) == 0) {
-                check(System.nanoTime() < deadline) { "The deactivation did not wait for the grant" }
+            val poll = TransactionTemplate(transactionManager)
+            poll.propagationBehavior = TransactionDefinition.PROPAGATION_REQUIRES_NEW
+            while (poll.execute { count(waiting) } == 0) {
+                check(System.nanoTime() < deadline) { "No session waits on: $statement" }
                 Thread.sleep(20)
             }
         }
