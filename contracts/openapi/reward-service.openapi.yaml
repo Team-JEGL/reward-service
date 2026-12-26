@@ -46,7 +46,7 @@ paths:
     get:
       operationId: listMyBadges
       summary: 내 지급 배지 목록
-      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 배지를 awardId 오름차순으로 반환하며 숨김 지급과 INACTIVE 정의를 포함한다. 회수된 지급 건은 제외하며, 회수된 지급 건의 awardId 커서는 계속 유효하다. 정의의 condition_visibility와 launch_flag는 적용하지 않는다.
+      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 배지를 awardId 오름차순으로 반환하며 숨김 지급과 INACTIVE 정의를 포함한다. 회수된 지급 건도 이력으로 포함하며 `revokedAt`으로 구분한다(D-V41-59). 회수된 지급 건은 본인에게만 보인다. 커서는 본인에게 지급된 awardId만 허용하며, 타인의 지급 건과 없는 ID는 같은 400을 반환한다. 정의의 condition_visibility와 launch_flag는 적용하지 않는다.
       security:
         - platformOidc:
             - reward:read
@@ -92,7 +92,7 @@ paths:
     get:
       operationId: listMyTitles
       summary: 내 지급 칭호 목록
-      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 칭호를 awardId 오름차순으로 반환하며 회수된 지급 건은 제외한다. DeactivateTitle로 비활성화한 정의는 활성 지급 건이 모두 회수되므로 나타나지 않으며, 그 밖의 경로로 INACTIVE가 된 정의의 지급 건만 포함한다. 정의의 condition_visibility와 launch_flag는 적용하지 않는다. 커서는 본인에게 지급된 awardId만 허용하며, 커서의 지급 건이 그 사이 회수되어도 그 ID 이후부터 조회한다.
+      description: reward:read scope가 있는 사용자 JWT가 필요하다. 본인이 받은 칭호를 awardId 오름차순으로 반환하며 INACTIVE 정의를 포함한다. 회수된 지급 건도 이력으로 포함하며 `revokedAt`으로 구분한다(D-V41-59). 회수된 지급 건은 본인에게만 보인다. 정의의 condition_visibility와 launch_flag는 적용하지 않는다. 커서는 본인에게 지급된 awardId만 허용하며, 타인의 지급 건과 없는 ID는 같은 400을 반환한다.
       security:
         - platformOidc:
             - reward:read
@@ -548,6 +548,7 @@ components:
         - visibility
         - tier
         - grantedAt
+        - revokedAt
       properties:
         awardId:
           type: string
@@ -560,6 +561,11 @@ components:
           type: [string, "null"]
         grantedAt:
           $ref: "#/components/schemas/Instant"
+        revokedAt:
+          description: 회수 시각. null이면 보유 중이고, 값이 있으면 "회수됨"으로 표시한다(D-V41-59). 회수된 지급 건은 장착할 수 없다. 사유와 근거는 반환하지 않는다.
+          oneOf:
+            - $ref: "#/components/schemas/Instant"
+            - type: "null"
       unevaluatedProperties: false
     BadgeDefinitionPage:
       type: object
@@ -805,6 +811,7 @@ components:
       required:
         - awardId
         - grantedAt
+        - revokedAt
       properties:
         awardId:
           type: string
@@ -812,6 +819,11 @@ components:
           description: 개별 지급 식별자
         grantedAt:
           $ref: "#/components/schemas/Instant"
+        revokedAt:
+          description: 회수 시각. null이면 보유 중이고, 값이 있으면 "회수됨"으로 표시한다(D-V41-59). 회수된 지급 건은 장착할 수 없다. 사유와 근거는 반환하지 않는다.
+          oneOf:
+            - $ref: "#/components/schemas/Instant"
+            - type: "null"
       unevaluatedProperties: false
     TitleDefinitionPage:
       type: object

@@ -65,8 +65,8 @@ class BadgeAwardMigrationTest {
                     sourceType = BadgeSourceType.CHALLENGE_COMPLETION,
                     sourceId = UUID.fromString("01a22161-fe80-7000-8000-00000000a004"),
                 )
-            // The store targets the current schema, which adds revocation columns to badge_award (V13).
-            migrate(dataSource, "13")
+            // The store targets the current schema with revocation columns (V13) and the deactivation marker (V14).
+            migrate(dataSource, "14")
             assertThat(JdbcBadgeAwardStore(JdbcClient.create(dataSource)).insert(grant)).isNotNull()
             assertAppearanceDefaults(jdbc, grant.badgeId)
             assertAppearanceConstraints(dataSource, badgeId)

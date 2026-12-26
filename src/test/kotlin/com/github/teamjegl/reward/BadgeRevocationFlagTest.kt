@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.teamjegl.reward.application.BadgeAwardStore
 import com.github.teamjegl.reward.application.BadgeRevocationDisabled
 import com.github.teamjegl.reward.application.BadgeRevocationFlag
+import com.github.teamjegl.reward.application.DeactivateBadge
 import com.github.teamjegl.reward.application.GrantSystemBadge
 import com.github.teamjegl.reward.application.RevocationActor
 import com.github.teamjegl.reward.application.RevokeBadge
@@ -45,6 +46,7 @@ class BadgeRevocationFlagTest
         private val flag: BadgeRevocationFlag,
         private val grantBadge: GrantSystemBadge,
         private val revokeBadge: RevokeBadge,
+        private val deactivateBadge: DeactivateBadge,
         private val store: BadgeAwardStore,
         private val db: JdbcClient,
         @LocalServerPort private val port: Int,
@@ -78,6 +80,16 @@ class BadgeRevocationFlagTest
             assertThat(count("SELECT count(*) FROM outbox_event WHERE payload LIKE '%badge.award.revoked.v1%'"))
                 .isZero()
             assertThat(count("SELECT count(*) FROM admin_audit_record")).isZero()
+        }
+
+        @Test
+        fun `flag off leaves a deactivated definition and its awards unchanged`() {
+            val award = store.find(grant("PUBLIC"))!!
+            assertThrows<BadgeRevocationDisabled> {
+                deactivateBadge.deactivate(award.grant.badgeId, newId(), newId(), RevocationActor(newId(), newId()))
+            }
+            assertThat(store.find(award.grant.awardId)).isEqualTo(award)
+            assertThat(count("SELECT count(*) FROM badge_definition WHERE deactivated_at IS NOT NULL")).isZero()
         }
 
         @Test

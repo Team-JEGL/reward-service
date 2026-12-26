@@ -188,8 +188,9 @@ class TitleRevocationTest
             assertThat(grantTitle.grant(first)).isEqualTo(revoked)
 
             val owned = catalog.owned(first.userId, null, 10)
-            assertThat(owned.map { it["awardId"] }).containsExactly(again.id)
-            // A cursor at the revoked award stays valid for the owner.
+            assertThat(owned.map { it["awardId"] to it["revokedAt"] })
+                .containsExactly(award.id to revoked.revocation!!.revokedAt, again.id to null)
+            // A cursor at the revoked award is valid for the owner.
             assertThat(catalog.owned(first.userId, award.id, 10).map { it["awardId"] }).containsExactly(again.id)
 
             val records = relayAll()

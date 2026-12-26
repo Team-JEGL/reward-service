@@ -189,20 +189,25 @@ class BadgeRevocationTest
         }
 
         @Test
-        fun `a revoked badge is granted again under a new award ID and leaves the owner's list`() {
+        fun `a revoked badge is granted again under a new award ID and stays in the owner's list as revoked`() {
             val badge = badge(maxAwards = 1)
             val user = newId()
             val award = grant(badge, user)
             assertThat(grantBadge.grant(systemGrant(badge, user))).isNull()
-            revokeBadge.revoke(BadgeRevocationRequest(newId(), award.grant.awardId, OPERATOR_REVOKED, newId()), actor())
+            val request = BadgeRevocationRequest(newId(), award.grant.awardId, OPERATOR_REVOKED, newId())
+            val revoked = revokeBadge.revoke(request, actor())
 
             val again = grant(badge, user)
             assertThat(again.grant.awardId).isNotEqualTo(award.grant.awardId)
             assertThat(again.sequence).isEqualTo(2)
             assertThat(again.revocation).isNull()
 
-            assertThat(catalog.owned(user, null, 10).map { it["awardId"] }).containsExactly(again.grant.awardId)
-            // A cursor at the revoked award stays valid for the owner.
+            assertThat(catalog.owned(user, null, 10).map { it["awardId"] to it["revokedAt"] })
+                .containsExactly(
+                    award.grant.awardId to revoked.revocation!!.revokedAt,
+                    again.grant.awardId to null,
+                )
+            // A cursor at the revoked award is valid for the owner.
             assertThat(catalog.owned(user, award.grant.awardId, 10).map { it["awardId"] })
                 .containsExactly(again.grant.awardId)
         }
