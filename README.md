@@ -8,6 +8,7 @@ Phase 07의 XP·게임 재화 계정 및 원장 서비스입니다. Java 25, Kot
 | `POST /api/v1/point-debits` | 허용된 서비스 클라이언트와 `reward.point:debit` |
 | `GET /api/v1/internal/badge-reward-eligibility/{badgeId}` | 허용된 서비스 클라이언트(`REWARD_BADGE_VERIFY_CLIENTS`)와 `reward.badge:verify` |
 | `POST /api/v1/admin/badge-awards/{awardId}/revocations` | 사용자 토큰, `badge:manage`, 이번 인증의 MFA(`amr`에 `mfa`). flag `reward.badge.revocation.enabled` 기본 OFF |
+| `POST /api/v1/admin/title-awards/{awardId}/revocations` | 배지 회수와 같은 권한(`badge:manage`, MFA). flag `reward.title.revocation.enabled` 기본 OFF |
 | `GET /api/v1/level-policy` | 공개. 레벨 정책이 설정되지 않으면 503 `REWARD_LEVEL_POLICY_UNCONFIGURED` |
 
 차감은 UUID v7 `Idempotency-Key`를 요구합니다. 같은 호출 주체와 키가 처리 중이면 409 `IDEMPOTENCY_REQUEST_IN_PROGRESS`를 반환합니다. 성공한 동일 요청은 기존 원장 항목을 반환하며 입력이 바뀌면 422를 반환합니다. 잔액 부족 등 롤백된 요청의 키는 재시도할 수 있습니다. 원장 항목 자체가 멱등성 기록입니다.
@@ -119,13 +120,21 @@ Flyway V12는 잠금 대기 최대 5초로 두 테이블에 `NOT NULL DEFAULT 'C
 
 건너뛴 건은 배지 ID와 출처로만 INFO 로그(`Skipped unlaunched badge grant`)와 Micrometer 카운터 `reward.badge.grant.skipped`(태그 `reason=UNLAUNCHED`, `source`, `badgeId`)에 남깁니다. `code`는 기록하지 않습니다. `GrantBadge`는 `ObjectProvider<MeterRegistry>`로 Spring 컨텍스트의 `MeterRegistry` 빈이 있으면 우선 주입받고 없으면 `Metrics.globalRegistry`로 폴백합니다. 플랫폼 공통 지표 수집 스택(Actuator·Prometheus/OTLP 백엔드·엔드포인트 접근 정책 및 OCI 메모리 예산 Q-28)이 아직 서비스 전반에 도입되지 않았으므로 `reward-service` 단독으로 Actuator나 수집 레지스트리를 추가하지 않습니다. 그 전까지는 INFO 로그로 D-V41-110 기록 요건을 충족하며, 추후 서비스 공통 `MeterRegistry` 빈을 도입하면 코드 변경 없이 카운터가 수집됩니다. 소급 지급은 하지 않습니다. 나중에 출시해도 건너뛴 이벤트로 다시 지급하지 않으며(같은 완료는 Inbox로 중복 제거), 필요하면 운영자가 SYSTEM 지급으로 개별 처리합니다.
 
-## 칭호 회수
+## 칭호 회수 (D-V41-59, DL-R02)
 
-reward 내부의 `RevokeTitle`에 지급 ID, 사유 코드(`OPERATOR_REVOKED`, `POLICY_VIOLATION`, `DEFINITION_DEACTIVATED`), 호출자가 정한 UUIDv7 `revocationId`를 전달합니다. 재시도에는 같은 `revocationId`를 사용합니다. 지급 건의 종료 상태와 `title.award.revoked.v1` Outbox 기록은 한 트랜잭션에서 커밋합니다. 이미 회수된 지급 건을 다시 회수하면 새 이벤트 없이 저장된 결과를 반환합니다. 같은 `revocationId`로 다른 지급 건이나 다른 사유를 제출하면 거부합니다. 외부 운영 API는 운영 권한 매트릭스와 함께 후속 범위로 둡니다.
+> **flag: `reward.title.revocation.enabled` (환경 변수 `REWARD_TITLE_REVOCATION_ENABLED`), 기본 OFF.**
+>
+> **활성화 순서 주의:** `title.award.events` 토픽·ACL이 준비되고, 모든 user-service 인스턴스가 칭호 소비자를 켠(`USER_TITLE_AWARD_CONSUMER_ENABLED=true`, 기본 OFF) 뒤에 이 flag를 켭니다. 끌 때는 이 flag를 먼저 끕니다.
+
+flag 판정은 배지 회수와 같습니다. 정확히 `true`일 때만 켜지고, OFF이면 `RevokeTitle`과 `DeactivateTitle`이 DB를 읽거나 쓰기 전에 거부합니다. HTTP API는 지급 건 존재와 관계없이 같은 503 `TITLE_REVOCATION_DISABLED`를 반환합니다.
+
+관리자는 `POST /api/v1/admin/title-awards/{awardId}/revocations`에 `{"revocationId", "reasonCode", "evidenceId"}`를 보냅니다. 권한·MFA, 필수 값, 허용 사유(`OPERATOR_REVOKED`, `POLICY_VIOLATION`), 멱등 규칙, 응답 형태는 아래 배지 회수와 같고, 없는 지급 건은 404 `TITLE_AWARD_NOT_FOUND`입니다. 응답과 오류에는 정의 속성이 없어 칭호 종류와 관계없이 같은 형태입니다.
+
+**근거 ID(`evidenceId`)는 모든 칭호 회수에 필수이며 감사 기록(`admin_audit_record`)에만 남깁니다.** 지급 건의 종료 상태, `title.award.revoked.v1` Outbox 기록, 감사 기록(`TITLE_AWARD_REVOKED`, 대상 `reward/title-award/<awardId>`)은 한 트랜잭션에서 커밋합니다. `title_award` 행, 이벤트, HTTP 응답에는 근거 ID와 행위자를 넣지 않습니다. 같은 `revocationId`로 다른 지급 건·사유·근거 ID를 제출하면 거부합니다. 이 변경 전에 회수된 지급 건에는 감사 기록이 없으므로, 그 `revocationId`를 다시 제출해도 불일치로 거부합니다.
 
 `title.award.revoked.v1`은 지급과 같은 `title.award.events` 토픽에 Kafka 키 `awardId`로 발행합니다. `data.version`은 2이고 봉투 `id`는 회수마다 저장된 값을 재사용합니다. 스키마는 common-contracts 1.6.0 JAR의 `schemas/events/title.award.revoked.v1.schema.json`을 참조합니다.
 
-`DeactivateTitle`은 칭호 정의를 `INACTIVE`로 바꿔 새 지급을 막은 뒤, 활성 지급 건을 ID 순으로 배치(`REWARD_TITLE_DEACTIVATION_BATCH_SIZE`, 기본 500건)마다 별도 트랜잭션으로 회수합니다. 지급 건마다 `DEFINITION_DEACTIVATED` 이벤트를 한 건씩 기록하고, 비활성화를 유발한 이벤트 또는 명령 ID를 `causationid`로 넣습니다. 중간에 실패하면 같은 인자로 다시 호출하여 남은 활성 지급 건부터 이어서 회수합니다.
+`DeactivateTitle`은 칭호 정의를 `INACTIVE`로 바꿔 새 지급을 막은 뒤, 활성 지급 건을 ID 순으로 배치(`REWARD_TITLE_DEACTIVATION_BATCH_SIZE`, 기본 500건)마다 별도 트랜잭션으로 회수합니다. 지급 건마다 `DEFINITION_DEACTIVATED` 이벤트를 한 건씩 기록하고, 비활성화를 유발한 이벤트 또는 명령 ID를 `causationid`로 넣습니다. 호출자는 근거 ID와 행위자도 넘기며, 회수마다 감사 기록을 남기고 correlation ID는 `causationid`와 같은 값으로 묶습니다. 중간에 실패하면 같은 인자로 다시 호출하여 남은 활성 지급 건부터 이어서 회수합니다.
 
 회수된 지급 건은 `GET /api/v1/titles/me`에서 제외합니다. 회수 뒤 같은 사용자에게 같은 칭호를 새 멱등 키로 지급하면 새 `awardId`로 `title.award.granted.v1`을 발행합니다. 회수된 `awardId`는 다시 쓰지 않습니다.
 
@@ -147,7 +156,7 @@ flag는 정확히 `true`일 때만 켜집니다. 누락·빈 값·`TRUE`·`yes` 
 
 관리자는 `POST /api/v1/admin/badge-awards/{awardId}/revocations`에 `{"revocationId", "reasonCode", "evidenceId"}`를 보냅니다. 세 값 모두 필수이고 ID는 소문자 UUID v7입니다. `reasonCode`는 `OPERATOR_REVOKED`, `POLICY_VIOLATION`만 받습니다. `DEFINITION_DEACTIVATED`는 정의 비활성화 흐름(`causationId` 필수) 전용이며 아직 배지 정의 비활성화 일괄 회수는 구현하지 않았습니다.
 
-- 지급 건 회수, `badge.award.revoked.v1` Outbox 기록, V41-C2 감사 기록(`admin_audit_record`)을 한 트랜잭션에서 커밋합니다. 감사 기록에는 행위자(`USER`, JWT `sub`), `BADGE_AWARD_REVOKED`, 대상(`reward/badge-award/<awardId>`), 사유 코드, 전후 상태 코드(`AWARD_ACTIVE` → `AWARD_REVOKED`), 근거 ID, 요청 ID, correlation ID(회수 이벤트 ID)를 남깁니다.
+- 지급 건 회수, `badge.award.revoked.v1` Outbox 기록, V41-C2 감사 기록(`admin_audit_record`)을 한 트랜잭션에서 커밋합니다. 감사 기록에는 행위자(`USER`, JWT `sub`), `BADGE_AWARD_REVOKED`, 대상(`reward/badge-award/<awardId>`), 사유 코드, 전후 상태 코드(`AWARD_ACTIVE` → `AWARD_REVOKED`), 근거 ID, 요청 ID, correlation ID(회수 이벤트 ID, 정의 비활성화면 `causationId`)를 남깁니다.
 - **근거 ID(`evidenceId`)는 감사 기록에만 남깁니다.** `badge_award` 행, 이벤트, HTTP 응답에는 넣지 않습니다. 이벤트에는 자유 텍스트도 싣지 않습니다.
 - 이벤트: 토픽 `badge.award.events`, `source=/badge-service`, `subject=award/<awardId>`, Kafka 키·`partitionkey`는 `data.awardId`, `data.version`은 2, `time`은 `data.revokedAt`입니다. 봉투 `id`는 회수마다 저장된 값을 재사용합니다. 스키마는 common-contracts 1.7.0 JAR의 `schemas/events/badge.award.revoked.v1.schema.json`(봉투 1.6.0)으로 테스트에서 검증합니다.
 - 멱등: 같은 `revocationId`로 같은 요청을 다시 보내면 저장된 결과를 반환합니다. 이미 회수된 지급 건을 다른 `revocationId`로 회수해도 새 이벤트·감사 기록 없이 처음 결과를 반환합니다. 같은 `revocationId`에 다른 지급 건·사유·근거 ID를 보내면 422 `IDEMPOTENCY_KEY_MISMATCH`, 없는 지급 건은 404 `BADGE_AWARD_NOT_FOUND`입니다.

@@ -31,17 +31,18 @@ enum class TitleRevocationReason {
 
 /**
  * Revokes one award. [revocationId] is the caller's idempotency key: retries of the same request reuse it,
- * and it is published as `data.revocationId`.
+ * and it is published as `data.revocationId`. [evidenceId] (sanction, verdict and so on) is required (D-V41-59) and is
+ * kept only in the audit record.
  */
 data class TitleRevocationRequest(
     val revocationId: UUID,
     val awardId: UUID,
     val reason: TitleRevocationReason,
+    val evidenceId: UUID,
     val causationId: UUID? = null,
 ) {
     init {
-        requireUuidV7(revocationId)
-        requireUuidV7(awardId)
+        listOf(revocationId, awardId, evidenceId).forEach(::requireUuidV7)
         causationId?.let(::requireUuidV7)
         require(reason != TitleRevocationReason.DEFINITION_DEACTIVATED || causationId != null) {
             "A definition deactivation revocation needs its causation ID"

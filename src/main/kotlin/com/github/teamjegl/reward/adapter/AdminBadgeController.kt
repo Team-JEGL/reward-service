@@ -1,6 +1,6 @@
 package com.github.teamjegl.reward.adapter
 
-import com.github.teamjegl.reward.application.BadgeRevocationActor
+import com.github.teamjegl.reward.application.RevocationActor
 import com.github.teamjegl.reward.application.RevokeBadge
 import com.github.teamjegl.reward.domain.BadgeAward
 import com.github.teamjegl.reward.domain.BadgeRevocationReason
@@ -42,7 +42,7 @@ class AdminBadgeController(
                 reason = checkNotNull(reason),
                 evidenceId = parseId(body.evidenceId),
             )
-        val actor = BadgeRevocationActor(parseId(checkNotNull(jwt.subject)), newId())
+        val actor = RevocationActor(parseId(checkNotNull(jwt.subject)), newId())
         val award = revokeBadge.revoke(request, actor)
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(BadgeRevocationResult.of(award))
     }

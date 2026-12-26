@@ -3,6 +3,9 @@ package com.github.teamjegl.reward.adapter
 import com.github.teamjegl.reward.application.BadgeAwardNotFound
 import com.github.teamjegl.reward.application.BadgeRevocationDisabled
 import com.github.teamjegl.reward.application.BadgeRevocationMismatch
+import com.github.teamjegl.reward.application.TitleAwardNotFound
+import com.github.teamjegl.reward.application.TitleRevocationDisabled
+import com.github.teamjegl.reward.application.TitleRevocationMismatch
 import com.github.teamjegl.reward.domain.RewardFailure
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
@@ -54,7 +57,15 @@ class Problems(
                     Problem(HttpStatus.NOT_FOUND.value(), "BADGE_AWARD_NOT_FOUND")
                 }
 
-                is BadgeRevocationMismatch -> {
+                is TitleRevocationDisabled -> {
+                    Problem(HttpStatus.SERVICE_UNAVAILABLE.value(), "TITLE_REVOCATION_DISABLED")
+                }
+
+                is TitleAwardNotFound -> {
+                    Problem(HttpStatus.NOT_FOUND.value(), "TITLE_AWARD_NOT_FOUND")
+                }
+
+                is BadgeRevocationMismatch, is TitleRevocationMismatch -> {
                     Problem(HttpStatus.UNPROCESSABLE_CONTENT.value(), "IDEMPOTENCY_KEY_MISMATCH")
                 }
 

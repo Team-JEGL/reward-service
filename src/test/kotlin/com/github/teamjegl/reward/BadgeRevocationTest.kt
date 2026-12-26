@@ -6,9 +6,9 @@ import com.github.teamjegl.reward.adapter.kafka.RewardOutboxRelay
 import com.github.teamjegl.reward.application.AdminAuditStore
 import com.github.teamjegl.reward.application.BadgeAwardNotFound
 import com.github.teamjegl.reward.application.BadgeAwardStore
-import com.github.teamjegl.reward.application.BadgeRevocationActor
 import com.github.teamjegl.reward.application.BadgeRevocationMismatch
 import com.github.teamjegl.reward.application.GrantSystemBadge
+import com.github.teamjegl.reward.application.RevocationActor
 import com.github.teamjegl.reward.application.RevokeBadge
 import com.github.teamjegl.reward.domain.BadgeAward
 import com.github.teamjegl.reward.domain.BadgeRevocationReason
@@ -218,7 +218,7 @@ class BadgeRevocationTest
             assertThrows<IllegalArgumentException> {
                 BadgeRevocationRequest(UUID.randomUUID(), newId(), OPERATOR_REVOKED, newId())
             }
-            assertThrows<IllegalArgumentException> { BadgeRevocationActor(UUID.randomUUID(), newId()) }
+            assertThrows<IllegalArgumentException> { RevocationActor(UUID.randomUUID(), newId()) }
         }
 
         @Test
@@ -299,7 +299,7 @@ class BadgeRevocationTest
                 .query(Int::class.java)
                 .single()
 
-        private fun actor() = BadgeRevocationActor(admin, newId())
+        private fun actor() = RevocationActor(admin, newId())
 
         private fun badge(maxAwards: Int? = null): UUID {
             val id = newId()

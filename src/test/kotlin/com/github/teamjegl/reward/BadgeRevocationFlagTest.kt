@@ -2,10 +2,10 @@ package com.github.teamjegl.reward
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.teamjegl.reward.application.BadgeAwardStore
-import com.github.teamjegl.reward.application.BadgeRevocationActor
 import com.github.teamjegl.reward.application.BadgeRevocationDisabled
 import com.github.teamjegl.reward.application.BadgeRevocationFlag
 import com.github.teamjegl.reward.application.GrantSystemBadge
+import com.github.teamjegl.reward.application.RevocationActor
 import com.github.teamjegl.reward.application.RevokeBadge
 import com.github.teamjegl.reward.domain.BadgeRevocationReason.OPERATOR_REVOKED
 import com.github.teamjegl.reward.domain.BadgeRevocationRequest
@@ -71,7 +71,7 @@ class BadgeRevocationFlagTest
         fun `flag off revokes nothing and writes no event or audit record`() {
             val award = grant("PUBLIC")
             val request = BadgeRevocationRequest(newId(), award, OPERATOR_REVOKED, newId())
-            val actor = BadgeRevocationActor(newId(), newId())
+            val actor = RevocationActor(newId(), newId())
             assertThrows<BadgeRevocationDisabled> { revokeBadge.revoke(request, actor) }
 
             assertThat(store.find(award)!!.revocation).isNull()
@@ -91,7 +91,7 @@ class BadgeRevocationFlagTest
                     untouched<PlatformTransactionManager>(),
                 )
             val request = BadgeRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId())
-            assertThrows<BadgeRevocationDisabled> { revoke.revoke(request, BadgeRevocationActor(newId(), newId())) }
+            assertThrows<BadgeRevocationDisabled> { revoke.revoke(request, RevocationActor(newId(), newId())) }
         }
 
         @Test
