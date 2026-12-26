@@ -22,6 +22,7 @@ private const val BADGE_AWARD_TYPE = "badge.award.granted.v1"
 const val SKIPPED_BADGE_GRANTS = "reward.badge.grant.skipped"
 
 interface BadgeAwardStore {
+    /** Returns null when the award ID exists, the award limit is reached or the definition is deactivated. */
     fun insert(grant: BadgeGrant): BadgeAward?
 
     /** Whether the definition is launched. An unknown ID counts as launched, as a first grant registers it so. */
@@ -33,6 +34,15 @@ interface BadgeAwardStore {
 
     /** Moves an active award to its terminal state. Returns null when the award is missing or already revoked. */
     fun revoke(request: BadgeRevocationRequest): BadgeAward?
+
+    /** Marks the definition deactivated so that no new award can be inserted. Returns false for an unknown badge. */
+    fun deactivate(badgeId: UUID): Boolean
+
+    /** Locks the next active awards of a badge in ID order. */
+    fun lockActiveAwards(
+        badgeId: UUID,
+        limit: Int,
+    ): List<UUID>
 }
 
 class BadgeGrantMismatch : RuntimeException("Badge grant changed for an existing award ID")

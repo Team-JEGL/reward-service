@@ -2,10 +2,11 @@ package com.github.teamjegl.reward
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.teamjegl.reward.application.BadgeAwardStore
-import com.github.teamjegl.reward.application.BadgeRevocationActor
 import com.github.teamjegl.reward.application.BadgeRevocationDisabled
 import com.github.teamjegl.reward.application.BadgeRevocationFlag
+import com.github.teamjegl.reward.application.DeactivateBadge
 import com.github.teamjegl.reward.application.GrantSystemBadge
+import com.github.teamjegl.reward.application.RevocationActor
 import com.github.teamjegl.reward.application.RevokeBadge
 import com.github.teamjegl.reward.domain.BadgeRevocationReason.OPERATOR_REVOKED
 import com.github.teamjegl.reward.domain.BadgeRevocationRequest
@@ -45,6 +46,7 @@ class BadgeRevocationFlagTest
         private val flag: BadgeRevocationFlag,
         private val grantBadge: GrantSystemBadge,
         private val revokeBadge: RevokeBadge,
+        private val deactivateBadge: DeactivateBadge,
         private val store: BadgeAwardStore,
         private val db: JdbcClient,
         @LocalServerPort private val port: Int,
@@ -71,13 +73,23 @@ class BadgeRevocationFlagTest
         fun `flag off revokes nothing and writes no event or audit record`() {
             val award = grant("PUBLIC")
             val request = BadgeRevocationRequest(newId(), award, OPERATOR_REVOKED, newId())
-            val actor = BadgeRevocationActor(newId(), newId())
+            val actor = RevocationActor(newId(), newId())
             assertThrows<BadgeRevocationDisabled> { revokeBadge.revoke(request, actor) }
 
             assertThat(store.find(award)!!.revocation).isNull()
             assertThat(count("SELECT count(*) FROM outbox_event WHERE payload LIKE '%badge.award.revoked.v1%'"))
                 .isZero()
             assertThat(count("SELECT count(*) FROM admin_audit_record")).isZero()
+        }
+
+        @Test
+        fun `flag off leaves a deactivated definition and its awards unchanged`() {
+            val award = store.find(grant("PUBLIC"))!!
+            assertThrows<BadgeRevocationDisabled> {
+                deactivateBadge.deactivate(award.grant.badgeId, newId(), newId(), RevocationActor(newId(), newId()))
+            }
+            assertThat(store.find(award.grant.awardId)).isEqualTo(award)
+            assertThat(count("SELECT count(*) FROM badge_definition WHERE deactivated_at IS NOT NULL")).isZero()
         }
 
         @Test
@@ -91,7 +103,10 @@ class BadgeRevocationFlagTest
                     untouched<PlatformTransactionManager>(),
                 )
             val request = BadgeRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId())
-            assertThrows<BadgeRevocationDisabled> { revoke.revoke(request, BadgeRevocationActor(newId(), newId())) }
+            val actor = RevocationActor(newId(), newId())
+            assertThrows<BadgeRevocationDisabled> { revoke.revoke(request, actor) }
+            val deactivate = DeactivateBadge(untouched(), revoke, BadgeRevocationFlag("false"), untouched(), 1)
+            assertThrows<BadgeRevocationDisabled> { deactivate.deactivate(newId(), newId(), newId(), actor) }
         }
 
         @Test

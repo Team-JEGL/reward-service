@@ -32,3 +32,8 @@ reward:
   badge:
     revocation:
       enabled: ${REWARD_BADGE_REVOCATION_ENABLED:false}
+  # Default OFF. Turn on only after the title.award.events topic is provisioned and every user-service instance runs
+  # its title consumer with USER_TITLE_AWARD_CONSUMER_ENABLED=true.
+  title:
+    revocation:
+      enabled: ${REWARD_TITLE_REVOCATION_ENABLED:false}

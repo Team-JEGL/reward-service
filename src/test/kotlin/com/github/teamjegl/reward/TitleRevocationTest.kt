@@ -3,13 +3,16 @@ package com.github.teamjegl.reward
 import com.fasterxml.jackson.databind.JsonNode
 import com.github.teamjegl.reward.adapter.JdbcTitleCatalog
 import com.github.teamjegl.reward.adapter.kafka.RewardOutboxRelay
+import com.github.teamjegl.reward.application.AdminAuditStore
 import com.github.teamjegl.reward.application.DeactivateTitle
 import com.github.teamjegl.reward.application.GrantTitle
+import com.github.teamjegl.reward.application.RevocationActor
 import com.github.teamjegl.reward.application.RevokeTitle
 import com.github.teamjegl.reward.application.TitleAwardNotFound
 import com.github.teamjegl.reward.application.TitleAwardStore
 import com.github.teamjegl.reward.application.TitleGrantUnavailable
 import com.github.teamjegl.reward.application.TitleNotFound
+import com.github.teamjegl.reward.application.TitleRevocationFlag
 import com.github.teamjegl.reward.application.TitleRevocationMismatch
 import com.github.teamjegl.reward.domain.TitleAward
 import com.github.teamjegl.reward.domain.TitleGrant
@@ -47,7 +50,11 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 @SpringBootTest(
-    properties = ["spring.flyway.schemas=title_revoke_test", "spring.datasource.hikari.schema=title_revoke_test"],
+    properties = [
+        "spring.flyway.schemas=title_revoke_test",
+        "spring.datasource.hikari.schema=title_revoke_test",
+        "reward.title.revocation.enabled=true",
+    ],
 )
 class TitleRevocationTest
     @Autowired
@@ -55,6 +62,7 @@ class TitleRevocationTest
         private val grantTitle: GrantTitle,
         private val revokeTitle: RevokeTitle,
         private val store: TitleAwardStore,
+        private val audit: AdminAuditStore,
         private val catalog: JdbcTitleCatalog,
         private val db: JdbcClient,
         private val transactionManager: PlatformTransactionManager,
@@ -65,47 +73,71 @@ class TitleRevocationTest
             fun properties(registry: DynamicPropertyRegistry) = TestDatabase.register(registry)
         }
 
+        private val admin = newId()
+        private val flag = TitleRevocationFlag("true")
+
         @BeforeEach
         fun clear() {
-            db.sql("TRUNCATE title_award, title_definition, outbox_event").update()
+            db.sql("TRUNCATE title_award, title_definition, outbox_event, admin_audit_record").update()
         }
 
         @Test
         fun `operator revocation publishes one revoked event keyed by the award after its grant`() {
             val award = grantTitle.grant(grant(title()))
-            val request = TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED)
-            val revoked = revokeTitle.revoke(request)
+            val evidence = newId()
+            val request = TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED, evidence)
+            val actor = actor()
+            val revoked = revokeTitle.revoke(request, actor)
 
             val records = relayAll()
             assertThat(records.map { it.key() }).containsExactly(award.id.toString(), award.id.toString())
             RewardEventContract.verify(records[0], "title.award.granted.v1", "title-award", null, null)
             val event = RewardEventContract.verify(records[1], "title.award.revoked.v1", "title-award", null, null)
             assertRevokedEvent(event, revoked, OPERATOR_REVOKED)
-            assertThat(event.path("id").asText()).isEqualTo(revoked.revocation!!.eventId.toString())
+            val revocation = revoked.revocation!!
+            assertThat(event.path("id").asText()).isEqualTo(revocation.eventId.toString())
+            // Neither the evidence ID nor the administrator leaves the service.
+            assertThat(records[1].value()).doesNotContain(evidence.toString()).doesNotContain(admin.toString())
+
+            val record = audit.find("TITLE_AWARD_REVOKED", "title-award", award.id.toString())!!
+            assertThat(record.evidenceId).isEqualTo(evidence)
+            assertThat(record.actorType).isEqualTo("USER")
+            assertThat(record.actorId).isEqualTo(admin)
+            assertThat(record.targetNamespace).isEqualTo("reward")
+            assertThat(record.reason).isEqualTo("OPERATOR_REVOKED")
+            assertThat(record.beforeState).isEqualTo("AWARD_ACTIVE")
+            assertThat(record.afterState).isEqualTo("AWARD_REVOKED")
+            assertThat(record.requestId).isEqualTo(actor.requestId)
+            assertThat(record.correlationId).isEqualTo(revocation.eventId)
+            assertThat(record.time).isEqualTo(revocation.revokedAt)
         }
 
         @Test
         fun `repeated revocation returns the stored result without another event`() {
             val award = grantTitle.grant(grant(title()))
-            val request = TitleRevocationRequest(newId(), award.id, POLICY_VIOLATION)
-            val revoked = revokeTitle.revoke(request)
+            val request = TitleRevocationRequest(newId(), award.id, POLICY_VIOLATION, newId())
+            val revoked = revoke(request)
 
-            assertThat(revokeTitle.revoke(request)).isEqualTo(revoked)
-            assertThat(revokeTitle.revoke(TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED)))
+            assertThat(revoke(request)).isEqualTo(revoked)
+            assertThat(revoke(TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED, newId())))
                 .isEqualTo(revoked)
-            assertThrows<TitleRevocationMismatch> { revokeTitle.revoke(request.copy(reason = OPERATOR_REVOKED)) }
+            assertThrows<TitleRevocationMismatch> { revoke(request.copy(reason = OPERATOR_REVOKED)) }
+            assertThrows<TitleRevocationMismatch> {
+                revoke(request.copy(evidenceId = newId()))
+            }
             val other = grantTitle.grant(grant(title()))
-            assertThrows<TitleRevocationMismatch> { revokeTitle.revoke(request.copy(awardId = other.id)) }
+            assertThrows<TitleRevocationMismatch> { revoke(request.copy(awardId = other.id)) }
             assertThat(store.findById(other.id)!!.revocation).isNull()
-            val missing = TitleRevocationRequest(newId(), newId(), OPERATOR_REVOKED)
-            assertThrows<TitleAwardNotFound> { revokeTitle.revoke(missing) }
+            val missing = TitleRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId())
+            assertThrows<TitleAwardNotFound> { revoke(missing) }
             assertThat(revokedEvents()).hasSize(1)
+            assertThat(auditCount()).isEqualTo(1)
         }
 
         @Test
         fun `concurrent revocations of one award write one event`() {
             val award = grantTitle.grant(grant(title()))
-            val requests = List(4) { TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED) }
+            val requests = List(4) { TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED, newId()) }
             val results =
                 Executors.newFixedThreadPool(requests.size).use { executor ->
                     val ready = CountDownLatch(requests.size)
@@ -114,7 +146,7 @@ class TitleRevocationTest
                             executor.submit<TitleAward> {
                                 ready.countDown()
                                 check(ready.await(5, TimeUnit.SECONDS))
-                                revokeTitle.revoke(request)
+                                revoke(request)
                             }
                         }.map { it.get(10, TimeUnit.SECONDS) }
                 }
@@ -125,18 +157,19 @@ class TitleRevocationTest
         @Test
         fun `outbox failure rolls back the revocation and permits retry`() {
             val award = grantTitle.grant(grant(title()))
-            val request = TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED)
+            val request = TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED, newId())
             val rejectRevoked = "ADD CONSTRAINT reject_revoked CHECK (payload NOT LIKE '%award.revoked%')"
             db.sql("ALTER TABLE outbox_event $rejectRevoked").update()
             try {
-                assertThrows<DataIntegrityViolationException> { revokeTitle.revoke(request) }
+                assertThrows<DataIntegrityViolationException> { revoke(request) }
             } finally {
                 db.sql("ALTER TABLE outbox_event DROP CONSTRAINT reject_revoked").update()
             }
             assertThat(store.findById(award.id)!!.revocation).isNull()
             assertThat(revokedEvents()).isEmpty()
+            assertThat(auditCount()).isZero()
 
-            val revoked = revokeTitle.revoke(request)
+            val revoked = revoke(request)
             assertThat(revoked.revocation!!.revocationId).isEqualTo(request.revocationId)
             assertThat(revokedEvents()).hasSize(1)
         }
@@ -147,7 +180,7 @@ class TitleRevocationTest
             val first = grant(title)
             val award = grantTitle.grant(first)
             assertThrows<TitleGrantUnavailable> { grantTitle.grant(first.copy(idempotencyKey = UUID.randomUUID())) }
-            val revoked = revokeTitle.revoke(TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED))
+            val revoked = revoke(TitleRevocationRequest(newId(), award.id, OPERATOR_REVOKED, newId()))
 
             val again = grantTitle.grant(first.copy(idempotencyKey = UUID.randomUUID()))
             assertThat(again.id).isNotEqualTo(award.id)
@@ -155,8 +188,9 @@ class TitleRevocationTest
             assertThat(grantTitle.grant(first)).isEqualTo(revoked)
 
             val owned = catalog.owned(first.userId, null, 10)
-            assertThat(owned.map { it["awardId"] }).containsExactly(again.id)
-            // A cursor at the revoked award stays valid for the owner.
+            assertThat(owned.map { it["awardId"] to it["revokedAt"] })
+                .containsExactly(award.id to revoked.revocation!!.revokedAt, again.id to null)
+            // A cursor at the revoked award is valid for the owner.
             assertThat(catalog.owned(first.userId, award.id, 10).map { it["awardId"] }).containsExactly(again.id)
 
             val records = relayAll()
@@ -171,13 +205,15 @@ class TitleRevocationTest
             val title = title()
             val otherTitle = title()
             val awards = List(5) { grantTitle.grant(grant(title)) }
-            val earlier = revokeTitle.revoke(TitleRevocationRequest(newId(), awards[0].id, OPERATOR_REVOKED))
+            val earlier = revoke(TitleRevocationRequest(newId(), awards[0].id, OPERATOR_REVOKED, newId()))
             val untouched = grantTitle.grant(grant(otherTitle))
             db.sql("DELETE FROM outbox_event").update()
-            val deactivation = DeactivateTitle(store, revokeTitle, transactionManager, 2)
+            val deactivation = DeactivateTitle(store, revokeTitle, flag, transactionManager, 2)
             val cause = newId()
+            val evidence = newId()
+            val actor = actor()
 
-            assertThat(deactivation.deactivate(title, cause)).isEqualTo(4)
+            assertThat(deactivation.deactivate(title, cause, evidence, actor)).isEqualTo(4)
 
             val status = db.sql("SELECT status FROM title_definition WHERE id = ?").param(title)
             assertThat(status.query(String::class.java).single()).isEqualTo("INACTIVE")
@@ -189,25 +225,36 @@ class TitleRevocationTest
                     RewardEventContract.verify(record, "title.award.revoked.v1", "title-award", cause.toString(), null)
                 val award = store.findById(UUID.fromString(record.key()))!!
                 assertRevokedEvent(event, award, DEFINITION_DEACTIVATED)
+                val audited = audit.find("TITLE_AWARD_REVOKED", "title-award", record.key())!!
+                assertThat(audited.evidenceId).isEqualTo(evidence)
+                assertThat(audited.actorId).isEqualTo(admin)
+                assertThat(audited.requestId).isEqualTo(actor.requestId)
+                assertThat(audited.correlationId).isEqualTo(cause)
             }
             assertThat(records.map { it.value() }.distinct()).hasSize(4)
             assertThat(store.findById(earlier.id)).isEqualTo(earlier)
             assertThat(store.findById(untouched.id)!!.revocation).isNull()
 
-            assertThat(deactivation.deactivate(title, cause)).isZero()
+            assertThat(deactivation.deactivate(title, cause, evidence, actor)).isZero()
             assertThat(revokedEvents()).hasSize(4)
+            assertThat(auditCount()).isEqualTo(5)
             assertThrows<TitleGrantUnavailable> { grantTitle.grant(grant(title)) }
-            assertThrows<TitleNotFound> { deactivation.deactivate(newId(), cause) }
-            assertThrows<IllegalArgumentException> { DeactivateTitle(store, revokeTitle, transactionManager, 0) }
+            assertThrows<TitleNotFound> { deactivation.deactivate(newId(), cause, evidence, actor) }
+            assertThrows<IllegalArgumentException> {
+                DeactivateTitle(store, revokeTitle, flag, transactionManager, 0)
+            }
         }
 
         @Test
         fun `deactivation revocation requires a causation ID`() {
             assertThrows<IllegalArgumentException> {
-                TitleRevocationRequest(newId(), newId(), DEFINITION_DEACTIVATED)
+                TitleRevocationRequest(newId(), newId(), DEFINITION_DEACTIVATED, newId())
             }
             assertThrows<IllegalArgumentException> {
-                TitleRevocationRequest(UUID.randomUUID(), newId(), OPERATOR_REVOKED)
+                TitleRevocationRequest(UUID.randomUUID(), newId(), OPERATOR_REVOKED, newId())
+            }
+            assertThrows<IllegalArgumentException> {
+                TitleRevocationRequest(newId(), newId(), OPERATOR_REVOKED, UUID.randomUUID())
             }
         }
 
@@ -256,6 +303,16 @@ class TitleRevocationTest
                 .sql("SELECT payload FROM outbox_event WHERE payload LIKE '%title.award.revoked.v1%'")
                 .query(String::class.java)
                 .list()
+
+        private fun auditCount(): Int =
+            db
+                .sql("SELECT count(*) FROM admin_audit_record")
+                .query(Int::class.java)
+                .single()
+
+        private fun actor() = RevocationActor(admin, newId())
+
+        private fun revoke(request: TitleRevocationRequest): TitleAward = revokeTitle.revoke(request, actor())
 
         private fun title(): UUID {
             val id = newId()

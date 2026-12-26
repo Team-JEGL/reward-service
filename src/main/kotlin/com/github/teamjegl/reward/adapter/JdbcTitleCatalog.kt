@@ -27,6 +27,10 @@ class JdbcTitleCatalog(
             limit,
         )
 
+    /**
+     * The owner's awards, including revoked ones, which carry `revokedAt` (D-V41-59). Only the owner may see them;
+     * no reason, evidence or administrator is returned.
+     */
     fun owned(
         userId: UUID,
         after: UUID?,
@@ -34,15 +38,13 @@ class JdbcTitleCatalog(
     ): List<Map<String, Any?>> =
         page(
             """
-            SELECT d.*, a.title_id, a.id AS award_id, a.granted_at
+            SELECT d.*, a.title_id, a.id AS award_id, a.granted_at, a.revoked_at
             FROM title_award a JOIN title_definition d ON d.id = a.title_id
-            WHERE a.user_id = :userId AND a.revoked_at IS NULL
+            WHERE a.user_id = :userId
             """.trimIndent(),
             "a.id",
             after,
             limit,
-            // A cursor stays valid when its award is revoked between pages.
-            cursorSql = "SELECT 1 FROM title_award a WHERE a.user_id = :userId AND a.id = :after",
         ) { it.param("userId", userId) }
 
     private fun page(
@@ -50,12 +52,11 @@ class JdbcTitleCatalog(
         key: String,
         after: UUID?,
         limit: Int,
-        cursorSql: String = "$baseSql AND $key = :after",
         bind: (JdbcClient.StatementSpec) -> JdbcClient.StatementSpec = { it },
     ): List<Map<String, Any?>> {
         if (after != null) {
             val exists =
-                bind(db.sql("SELECT EXISTS ($cursorSql)"))
+                bind(db.sql("SELECT EXISTS ($baseSql AND $key = :after)"))
                     .param("after", after)
                     .query(Boolean::class.javaObjectType)
                     .single()
@@ -81,6 +82,7 @@ class JdbcTitleCatalog(
             put("status", row.getString("status"))
             if (awardId != null) {
                 put("grantedAt", row.getObject("granted_at", OffsetDateTime::class.java).toInstant())
+                put("revokedAt", row.getObject("revoked_at", OffsetDateTime::class.java)?.toInstant())
             }
         }
 }

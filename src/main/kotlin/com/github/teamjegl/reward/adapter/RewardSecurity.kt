@@ -87,7 +87,7 @@ class RewardSecurity(
                     .requestMatchers(HttpMethod.GET, "/api/v1/internal/badge-reward-eligibility/*")
                     .access(access("reward.badge:verify") { jwt -> serviceToken(jwt, settings.badgeVerifyClients) })
                 it
-                    .requestMatchers(HttpMethod.POST, "/api/v1/admin/badge-awards/*/revocations")
+                    .requestMatchers(HttpMethod.POST, BADGE_REVOCATIONS, TITLE_REVOCATIONS)
                     .access(administrator("badge:manage"))
                 it.anyRequest().denyAll()
             }.oauth2ResourceServer {
@@ -181,6 +181,8 @@ class RewardSecurity(
     ) = (get(name) as? String)?.let { it.isNotBlank() && it.length <= max } == true
 
     private companion object {
+        const val BADGE_REVOCATIONS = "/api/v1/admin/badge-awards/*/revocations"
+        const val TITLE_REVOCATIONS = "/api/v1/admin/title-awards/*/revocations"
         val userClaims = setOf("roles", "auth_time", "amr", "sid")
         val serviceForbiddenClaims = userClaims + "acr"
     }

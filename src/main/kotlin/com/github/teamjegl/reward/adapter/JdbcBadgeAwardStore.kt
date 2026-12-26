@@ -46,8 +46,9 @@ class JdbcBadgeAwardStore(
                         COALESCE(MAX(award_sequence), 0) AS last_sequence
                     FROM badge_award WHERE user_id = :user AND badge_id = :badge
                 ) AS history
-                WHERE definition.id = :badge
+                WHERE definition.id = :badge AND definition.deactivated_at IS NULL
                     AND (definition.max_award_count IS NULL OR history.award_count < definition.max_award_count)
+                FOR SHARE OF definition
                 ON CONFLICT (id) DO NOTHING
                 RETURNING *
                 """.trimIndent(),
@@ -92,6 +93,33 @@ class JdbcBadgeAwardStore(
             .query { row, _ -> award(row) }
             .optional()
             .orElse(null)
+
+    override fun deactivate(badgeId: UUID): Boolean =
+        db
+            .sql(
+                """
+                UPDATE badge_definition
+                SET status = 'INACTIVE', deactivated_at = COALESCE(deactivated_at, clock_timestamp())
+                WHERE id = :id
+                """.trimIndent(),
+            ).param("id", badgeId)
+            .update() == 1
+
+    override fun lockActiveAwards(
+        badgeId: UUID,
+        limit: Int,
+    ): List<UUID> =
+        db
+            .sql(
+                """
+                SELECT id FROM badge_award
+                WHERE badge_id = :badge AND revoked_at IS NULL
+                ORDER BY id LIMIT :limit FOR UPDATE
+                """.trimIndent(),
+            ).param("badge", badgeId)
+            .param("limit", limit)
+            .query { row, _ -> row.getObject("id", UUID::class.java) }
+            .list()
 
     private fun findOne(
         column: String,
