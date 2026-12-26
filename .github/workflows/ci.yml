@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           repository: Team-JEGL/platform-common
-          ref: 2d45bcc390161ca83581ea309371547f76c34c38 # common-contracts/v1.6.0
+          ref: d6753579f07eb8dcb69c2efd7de60a15f409396c # common-contracts/v1.7.0
           path: platform-common
           persist-credentials: false
       - name: Install common contracts
