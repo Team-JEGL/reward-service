@@ -7,6 +7,7 @@ Phase 07의 XP·게임 재화 계정 및 원장 서비스입니다. Java 25, Kot
 | `GET /api/v1/rewards/me`, `/experience-ledger-entries`, `/point-ledger-entries` | 사용자 토큰과 `reward:read` |
 | `POST /api/v1/point-debits` | 허용된 서비스 클라이언트와 `reward.point:debit` |
 | `GET /api/v1/internal/badge-reward-eligibility/{badgeId}` | 허용된 서비스 클라이언트(`REWARD_BADGE_VERIFY_CLIENTS`)와 `reward.badge:verify` |
+| `POST /api/v1/admin/badge-awards/{awardId}/revocations` | 사용자 토큰, `badge:manage`, 이번 인증의 MFA(`amr`에 `mfa`). flag `reward.badge.revocation.enabled` 기본 OFF |
 | `GET /api/v1/level-policy` | 공개. 레벨 정책이 설정되지 않으면 503 `REWARD_LEVEL_POLICY_UNCONFIGURED` |
 
 차감은 UUID v7 `Idempotency-Key`를 요구합니다. 같은 호출 주체와 키가 처리 중이면 409 `IDEMPOTENCY_REQUEST_IN_PROGRESS`를 반환합니다. 성공한 동일 요청은 기존 원장 항목을 반환하며 입력이 바뀌면 422를 반환합니다. 잔액 부족 등 롤백된 요청의 키는 재시도할 수 있습니다. 원장 항목 자체가 멱등성 기록입니다.
@@ -135,3 +136,32 @@ V9는 `title_award`에 회수 열(모두 NULL 허용, 기본값 없음)을 추�
 - 무중단 적용: V9는 Flyway 트랜잭션 하나로 실행합니다. 첫 `ALTER TABLE`이 `title_award`에 `ACCESS EXCLUSIVE` 잠금을 잡고 마이그레이션이 끝날 때까지 유지하므로, 그동안 이 테이블의 쓰기뿐 아니라 읽기(내 칭호 목록 조회 포함)도 막힙니다. 열 추가 자체는 카탈로그만 바꾸지만, 같은 문장에서 추가하는 CHECK 제약(`reason_code`, `title_award_revocation_complete`)은 기존 행 전체를 검증하는 스캔을 하고, 이어지는 유니크·부분 인덱스 생성(`CONCURRENTLY` 없음)도 테이블 전체를 읽습니다. 칭호 지급 이력은 P1-04에서 새로 생긴 작은 테이블이라 현재 규모에서는 이 잠금 구간이 짧습니다. 잠금 대기는 최대 5초이며, 시간 초과 시 차단 트랜잭션이 끝난 뒤 다시 적용합니다. 이력이 커진 뒤라면 CHECK 제약을 `NOT VALID`로 추가한 뒤 별도로 `VALIDATE CONSTRAINT`하고, 인덱스를 `CONCURRENTLY`로 미리 만드는 비트랜잭션 마이그레이션으로 나눕니다.
 - 혼재 실행: 구버전 애플리케이션은 새 열을 읽지 않고 지급만 하므로 V9 스키마에서 그대로 동작합니다. 다만 구버전은 회수된 지급 건도 내 칭호 목록에 보여 주므로, 회수 호출은 모든 인스턴스가 새 버전이 된 뒤 시작합니다.
 - 롤백: 애플리케이션만 구버전으로 되돌리고 스키마는 유지합니다. 회수 이벤트는 이미 발행되었을 수 있으므로 회수 열과 이력은 지우지 않습니다. 스키마까지 되돌려야 하면 재지급이 없는 경우(사용자·칭호별 행이 하나)에만 `UNIQUE (user_id, title_id)`를 다시 만들 수 있으며, 재지급 행의 처리 방침을 먼저 정해야 합니다.
+
+## 배지 회수 (DL-R02, D-V41-59)
+
+> **flag: `reward.badge.revocation.enabled` (환경 변수 `REWARD_BADGE_REVOCATION_ENABLED`), 기본 OFF.**
+>
+> **활성화 순서 주의:** user-service의 배지 회수 소비자(DL-U03)를 모든 인스턴스에 배포하고 `USER_BADGE_REVOCATION_CONSUMER_ENABLED=true`(기본 OFF)까지 적용한 뒤에 이 flag를 켭니다. 소비자 flag가 꺼져 있으면 user-service는 `badge.award.revoked.v1`을 적용하지 않고 오프셋을 커밋하므로, 배포만 하고 발행을 켜면 그 사이의 회수 이벤트가 유실됩니다. 끌 때는 반대로 이 flag를 먼저 끕니다.
+
+flag는 정확히 `true`일 때만 켜집니다. 누락·빈 값·`TRUE`·`yes` 등 다른 값은 모두 OFF입니다(V41-C2). OFF이면 `RevokeBadge`가 DB를 읽거나 쓰기 전에 거부하므로 회수·이벤트·감사 기록이 하나도 생기지 않고, HTTP API는 지급 건 존재와 관계없이 같은 503 `BADGE_REVOCATION_DISABLED`를 반환합니다. 회수만 하고 발행을 미루는 상태는 두지 않습니다(user-service가 모르는 회수 상태가 생기지 않도록).
+
+관리자는 `POST /api/v1/admin/badge-awards/{awardId}/revocations`에 `{"revocationId", "reasonCode", "evidenceId"}`를 보냅니다. 세 값 모두 필수이고 ID는 소문자 UUID v7입니다. `reasonCode`는 `OPERATOR_REVOKED`, `POLICY_VIOLATION`만 받습니다. `DEFINITION_DEACTIVATED`는 정의 비활성화 흐름(`causationId` 필수) 전용이며 아직 배지 정의 비활성화 일괄 회수는 구현하지 않았습니다.
+
+- 지급 건 회수, `badge.award.revoked.v1` Outbox 기록, V41-C2 감사 기록(`admin_audit_record`)을 한 트랜잭션에서 커밋합니다. 감사 기록에는 행위자(`USER`, JWT `sub`), `BADGE_AWARD_REVOKED`, 대상(`reward/badge-award/<awardId>`), 사유 코드, 전후 상태 코드(`AWARD_ACTIVE` → `AWARD_REVOKED`), 근거 ID, 요청 ID, correlation ID(회수 이벤트 ID)를 남깁니다.
+- **근거 ID(`evidenceId`)는 감사 기록에만 남깁니다.** `badge_award` 행, 이벤트, HTTP 응답에는 넣지 않습니다. 이벤트에는 자유 텍스트도 싣지 않습니다.
+- 이벤트: 토픽 `badge.award.events`, `source=/badge-service`, `subject=award/<awardId>`, Kafka 키·`partitionkey`는 `data.awardId`, `data.version`은 2, `time`은 `data.revokedAt`입니다. 봉투 `id`는 회수마다 저장된 값을 재사용합니다. 스키마는 common-contracts 1.7.0 JAR의 `schemas/events/badge.award.revoked.v1.schema.json`(봉투 1.6.0)으로 테스트에서 검증합니다.
+- 멱등: 같은 `revocationId`로 같은 요청을 다시 보내면 저장된 결과를 반환합니다. 이미 회수된 지급 건을 다른 `revocationId`로 회수해도 새 이벤트·감사 기록 없이 처음 결과를 반환합니다. 같은 `revocationId`에 다른 지급 건·사유·근거 ID를 보내면 422 `IDEMPOTENCY_KEY_MISMATCH`, 없는 지급 건은 404 `BADGE_AWARD_NOT_FOUND`입니다.
+- 응답 `{"awardId", "revocationId", "reasonCode", "revokedAt"}`과 모든 오류 응답에는 정의의 code·공개 여부·출시 여부·희귀도가 없고, 배지 종류와 관계없이 같은 형태입니다.
+- 회수된 지급 건은 `GET /api/v1/badges/me`에서 제외하고, 그 awardId 커서는 계속 유효합니다. `max_award_count`는 활성 지급 건만 셉니다. 다시 지급하면 새 `awardId`와 다음 `awardSequence`로 `badge.award.granted.v1`을 발행합니다. 회수된 `awardId`는 다시 쓰지 않습니다.
+
+### Flyway V13 배포와 롤백
+
+V13은 `badge_award`에 회수 열(모두 NULL 허용, 기본값 없음)과 `revocation_id` 유니크 인덱스를 추가하고, `admin_audit_record` 테이블을 만듭니다. 기존 지급 건은 모두 활성 상태로 남습니다.
+
+- 무중단 적용: V13은 Flyway 트랜잭션 하나로 실행합니다. 첫 `ALTER TABLE`이 `badge_award`에 `ACCESS EXCLUSIVE` 잠금을 잡고 마이그레이션이 끝날 때까지 유지하므로, 그동안 이 테이블의 쓰기뿐 아니라 읽기(`/badges/me`, 배지 지급 포함)도 막힙니다. 열 추가 자체는 카탈로그만 바꾸지만, 같은 문장에서 추가하는 CHECK 제약(`reason_code`, `badge_award_revocation_complete`, `NOT VALID` 없음)은 기존 행 전체를 검증하는 스캔을 하고, 이어지는 `revocation_id` 유니크 인덱스 생성(`CONCURRENTLY` 없음)도 테이블 전체를 읽습니다. `admin_audit_record`는 새 테이블이라 잠금 영향이 없습니다. 잠금 대기는 최대 5초(`lock_timeout = '5s'`)이며, 시간 초과 시 차단 트랜잭션이 끝난 뒤 다시 적용합니다. 지급 이력이 커진 뒤라면 CHECK 제약을 `NOT VALID`로 추가한 뒤 별도로 `VALIDATE CONSTRAINT`하고, 인덱스를 `CONCURRENTLY`로 미리 만드는 비트랜잭션 마이그레이션으로 나눕니다.
+- 혼재 실행: 구버전은 회수 열을 읽지 않으므로 V13 스키마에서 동작합니다. 다만 구버전은 회수된 지급 건을 `/badges/me`에 보여 주고 `max_award_count`에 포함하므로, flag는 모든 인스턴스가 새 버전이 된 뒤 켭니다.
+- 롤백: flag를 끄고 애플리케이션만 되돌립니다. 이벤트가 이미 발행되었을 수 있으므로 회수 열·감사 기록은 지우지 않습니다.
+
+## common-contracts 의존성
+
+테스트는 `com.github.teamjegl:common-contracts:1.7.0`을 mavenLocal에서 받습니다. 로컬에서는 platform-common의 `common-contracts/v1.7.0` 태그를 체크아웃해 `./gradlew --no-daemon :common-contracts:publishToMavenLocal`로 먼저 설치합니다. CI workflow의 platform-common ref도 같은 태그 커밋이어야 합니다.

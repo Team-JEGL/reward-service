@@ -86,6 +86,9 @@ class RewardSecurity(
                 it
                     .requestMatchers(HttpMethod.GET, "/api/v1/internal/badge-reward-eligibility/*")
                     .access(access("reward.badge:verify") { jwt -> serviceToken(jwt, settings.badgeVerifyClients) })
+                it
+                    .requestMatchers(HttpMethod.POST, "/api/v1/admin/badge-awards/*/revocations")
+                    .access(administrator("badge:manage"))
                 it.anyRequest().denyAll()
             }.oauth2ResourceServer {
                 it.jwt { }
@@ -98,7 +101,9 @@ class RewardSecurity(
                 it.accessDeniedHandler { request, response, _ ->
                     val scope = request.getAttribute("reward.requiredScope") as? String
                     val code =
-                        if (scope == null) {
+                        if (request.getAttribute("reward.mfaRequired") == true) {
+                            "AUTH_MFA_REQUIRED"
+                        } else if (scope == null) {
                             "AUTH_FORBIDDEN"
                         } else {
                             response.setHeader(
@@ -123,6 +128,19 @@ class RewardSecurity(
             if (token != null && !hasScope) context.request.setAttribute("reward.requiredScope", scope)
             AuthorizationDecision(token != null && hasScope && allowed(token.token))
         }
+
+    /** An administrator scope on a user token whose current authentication included MFA (D-B16). */
+    private fun administrator(scope: String): AuthorizationManager<RequestAuthorizationContext> {
+        val scoped = access(scope, ::userToken)
+        return AuthorizationManager { authentication, context ->
+            val decision = scoped.authorize(authentication, context)
+            val token = authentication.get() as? JwtAuthenticationToken
+            if (decision?.isGranted != true || token == null) return@AuthorizationManager decision
+            val mfa = (token.token.claims["amr"] as? List<*>)?.contains("mfa") == true
+            if (!mfa) context.request.setAttribute("reward.mfaRequired", true)
+            AuthorizationDecision(mfa)
+        }
+    }
 
     private fun serviceToken(
         jwt: Jwt,

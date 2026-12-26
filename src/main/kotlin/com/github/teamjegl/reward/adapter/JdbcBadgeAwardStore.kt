@@ -3,8 +3,12 @@ package com.github.teamjegl.reward.adapter
 import com.github.teamjegl.reward.application.BadgeAwardStore
 import com.github.teamjegl.reward.domain.BadgeAward
 import com.github.teamjegl.reward.domain.BadgeGrant
+import com.github.teamjegl.reward.domain.BadgeRevocation
+import com.github.teamjegl.reward.domain.BadgeRevocationReason
+import com.github.teamjegl.reward.domain.BadgeRevocationRequest
 import com.github.teamjegl.reward.domain.BadgeSourceType
 import com.github.teamjegl.reward.domain.BadgeVisibility
+import com.github.teamjegl.reward.domain.newId
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
 import java.sql.ResultSet
@@ -38,7 +42,8 @@ class JdbcBadgeAwardStore(
                     history.last_sequence + 1, clock_timestamp()
                 FROM badge_definition AS definition
                 CROSS JOIN (
-                    SELECT count(*) AS award_count, COALESCE(MAX(award_sequence), 0) AS last_sequence
+                    SELECT count(*) FILTER (WHERE revoked_at IS NULL) AS award_count,
+                        COALESCE(MAX(award_sequence), 0) AS last_sequence
                     FROM badge_award WHERE user_id = :user AND badge_id = :badge
                 ) AS history
                 WHERE definition.id = :badge
@@ -65,10 +70,36 @@ class JdbcBadgeAwardStore(
             .query(Boolean::class.javaObjectType)
             .single()
 
-    override fun find(awardId: UUID): BadgeAward? =
+    override fun find(awardId: UUID): BadgeAward? = findOne("id", awardId)
+
+    override fun findByRevocationId(revocationId: UUID): BadgeAward? = findOne("revocation_id", revocationId)
+
+    override fun revoke(request: BadgeRevocationRequest): BadgeAward? =
         db
-            .sql("SELECT * FROM badge_award WHERE id = :id")
-            .param("id", awardId)
+            .sql(
+                """
+                UPDATE badge_award
+                SET revocation_id = :revocation, reason_code = :reason, revoked_at = clock_timestamp(),
+                    revocation_event_id = :event, causation_id = :causation
+                WHERE id = :award AND revoked_at IS NULL
+                RETURNING *
+                """.trimIndent(),
+            ).param("revocation", request.revocationId)
+            .param("reason", request.reason.name)
+            .param("event", newId())
+            .param("causation", request.causationId)
+            .param("award", request.awardId)
+            .query { row, _ -> award(row) }
+            .optional()
+            .orElse(null)
+
+    private fun findOne(
+        column: String,
+        value: UUID,
+    ): BadgeAward? =
+        db
+            .sql("SELECT * FROM badge_award WHERE $column = :value")
+            .param("value", value)
             .query { row, _ -> award(row) }
             .optional()
             .orElse(null)
@@ -86,5 +117,14 @@ class JdbcBadgeAwardStore(
             ),
             row.getLong("award_sequence"),
             row.getObject("granted_at", OffsetDateTime::class.java).toInstant(),
+            row.getObject("revocation_id", UUID::class.java)?.let { revocationId ->
+                BadgeRevocation(
+                    revocationId,
+                    BadgeRevocationReason.valueOf(row.getString("reason_code")),
+                    row.getObject("revoked_at", OffsetDateTime::class.java).toInstant(),
+                    row.getObject("revocation_event_id", UUID::class.java),
+                    row.getObject("causation_id", UUID::class.java),
+                )
+            },
         )
 }
