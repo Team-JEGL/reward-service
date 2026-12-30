@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:reward-service:event:title.award.definition-exposure-changed.v1",
+  "$comment": "platform-common 봉투 1.6.0(common-contracts 1.7.0) 형식에 맞춘 초안이다. v0.1.0-draft 로컬 봉투 스키마는 title 도메인을 포함하지 않으므로 봉투 필드를 자체 검증한다.",
+  "title": "title.award.definition-exposure-changed.v1 — 칭호 정의 공개 상태 변경됨",
+  "description": "칭호 정의의 공개 상태(PUBLIC/HIDDEN)와 단조 증가 버전을 전달한다. time은 data.changedAt과 같으며, 같은 상태를 재발행할 때는 이벤트 id만 새로 만들고 version과 changedAt은 유지한다. 소비자는 정의별로 version이 가장 큰 값만 유지한다.",
+  "x-status": "Draft",
+  "x-topic": "title.award.events",
+  "x-producer": "reward-service",
+  "x-consumers": [
+    "user-service"
+  ],
+  "x-partition-key": "/data/titleId",
+  "x-event-time": "/data/changedAt",
+  "type": "object",
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "subject",
+    "time",
+    "datacontenttype",
+    "dataschema",
+    "partitionkey",
+    "data"
+  ],
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "$ref": "#/$defs/uuidV7"
+    },
+    "source": {
+      "const": "/reward-service"
+    },
+    "type": {
+      "const": "title.award.definition-exposure-changed.v1"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^title-definition/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "title-definition/<data.titleId>"
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:reward-service:event:title.award.definition-exposure-changed.v1"
+    },
+    "partitionkey": {
+      "$ref": "#/$defs/uuidV7"
+    },
+    "traceparent": {
+      "type": "string",
+      "pattern": "^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"
+    },
+    "tracestate": {
+      "type": "string",
+      "maxLength": 512
+    },
+    "correlationid": {
+      "$ref": "#/$defs/uuidV7"
+    },
+    "causationid": {
+      "$ref": "#/$defs/uuidV7"
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "titleId",
+        "visibility",
+        "version",
+        "changedAt"
+      ],
+      "properties": {
+        "titleId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "visibility": {
+          "enum": [
+            "PUBLIC",
+            "HIDDEN"
+          ],
+          "description": "정의의 공개 상태. 모르는 값은 소비자가 HIDDEN으로 다루며, 값을 추가할 때는 version을 올려 발행하거나 새 이벤트 버전을 쓴다."
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "정의별 단조 증가 버전. 생산자가 정의 행을 바꾸는 같은 트랜잭션과 공개 상태 계산 규칙 변경 시 올리며 삭제 후 재등록·복원으로 되돌아가지 않는다. 소비자는 가장 큰 값만 유지하며 같은 version에 다른 값이 오면 계약 위반으로 보고 HIDDEN을 택한다."
+        },
+        "changedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$",
+          "description": "공개 상태 변경 시각(UTC). 봉투 time과 같다."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}

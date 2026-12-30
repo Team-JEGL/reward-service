@@ -1,5 +1,6 @@
 package com.github.teamjegl.reward.application
 
+import com.github.teamjegl.reward.domain.DefinitionKind
 import com.github.teamjegl.reward.domain.TitleAward
 import com.github.teamjegl.reward.domain.TitleGrant
 import com.github.teamjegl.reward.domain.TitleRevocationRequest
@@ -8,7 +9,7 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
-private const val TITLE_AWARD_TOPIC = "title.award.events"
+internal const val TITLE_AWARD_TOPIC = "title.award.events"
 private const val TITLE_AWARD_GRANTED = "title.award.granted.v1"
 private const val TITLE_AWARD_REVOKED = "title.award.revoked.v1"
 
@@ -42,6 +43,7 @@ class TitleGrantUnavailable : RuntimeException("Title is unavailable or has alre
 class GrantTitle(
     private val store: TitleAwardStore,
     private val outbox: RewardOutbox,
+    private val exposures: DefinitionExposureEvents,
 ) {
     /**
      * Internal entry point for trusted callers. Retry a grant with the same idempotency key. A user can hold one
@@ -66,7 +68,11 @@ class GrantTitle(
                 time,
                 null,
                 // An award stream starts with the grant (1) and may end with a revocation (2).
-                mapOf("version" to 1, "grantedAt" to time),
+                buildMap {
+                    put("version", 1)
+                    put("grantedAt", time)
+                    exposures.grantField(DefinitionKind.TITLE, request.titleId)?.let { put("definitionExposure", it) }
+                },
             ),
         )
         return award

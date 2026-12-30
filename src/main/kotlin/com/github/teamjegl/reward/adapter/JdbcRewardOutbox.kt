@@ -16,14 +16,15 @@ class JdbcRewardOutbox(
         db
             .sql(
                 """
-                INSERT INTO outbox_event (id, topic, partition_key, payload, created_at)
-                VALUES (:id, :topic, :key, :payload, :createdAt)
+                INSERT INTO outbox_event (id, topic, partition_key, payload, created_at, lane)
+                VALUES (:id, :topic, :key, :payload, :createdAt, :lane)
                 """.trimIndent(),
             ).param("id", event.id)
             .param("topic", event.topic)
             .param("key", event.partitionKey.toString())
             .param("payload", mapper.writeValueAsString(event.envelope))
             .param("createdAt", event.time.atOffset(ZoneOffset.UTC))
+            .param("lane", event.lane.name)
             .update()
     }
 }

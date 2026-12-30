@@ -2,6 +2,7 @@ package com.github.teamjegl.reward.application
 
 import com.github.teamjegl.reward.domain.AdminBadge
 import com.github.teamjegl.reward.domain.BadgeDraft
+import com.github.teamjegl.reward.domain.DefinitionKind
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 
@@ -19,7 +20,11 @@ class BadgeDefinitionConflict : RuntimeException("Badge definition ID or code is
 @Service
 class RegisterBadge(
     private val store: BadgeDefinitionStore,
+    private val exposures: DefinitionExposureEvents,
 ) {
     @Transactional
-    fun register(draft: BadgeDraft): AdminBadge = store.insert(draft) ?: throw BadgeDefinitionConflict()
+    fun register(draft: BadgeDraft): AdminBadge =
+        exposures.recording(DefinitionKind.BADGE, draft.badgeId) {
+            store.insert(draft) ?: throw BadgeDefinitionConflict()
+        }
 }

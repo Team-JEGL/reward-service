@@ -5,6 +5,7 @@ import com.github.teamjegl.reward.domain.BadgeGrant
 import com.github.teamjegl.reward.domain.BadgeRevocationRequest
 import com.github.teamjegl.reward.domain.BadgeSourceType
 import com.github.teamjegl.reward.domain.BadgeVisibility
+import com.github.teamjegl.reward.domain.DefinitionKind
 import com.github.teamjegl.reward.domain.SystemBadgeGrant
 import com.github.teamjegl.reward.domain.newId
 import com.github.teamjegl.reward.domain.requireUuidV7
@@ -59,14 +60,16 @@ class BadgeGrantMismatch : RuntimeException("Badge grant changed for an existing
 class GrantBadge(
     private val store: BadgeAwardStore,
     private val outbox: RewardOutbox,
+    private val exposures: DefinitionExposureEvents,
     private val meters: MeterRegistry = Metrics.globalRegistry,
 ) {
     @Autowired
     constructor(
         store: BadgeAwardStore,
         outbox: RewardOutbox,
+        exposures: DefinitionExposureEvents,
         meters: ObjectProvider<MeterRegistry>,
-    ) : this(store, outbox, meters.getIfAvailable { Metrics.globalRegistry })
+    ) : this(store, outbox, exposures, meters.getIfAvailable { Metrics.globalRegistry })
 
     private val logger = LoggerFactory.getLogger(javaClass)
 
@@ -89,7 +92,7 @@ class GrantBadge(
             skipUnlaunched(request)
             return null
         }
-        return recordBadgeAward(store, outbox, request, causationId, correlationId)
+        return recordBadgeAward(store, outbox, exposures, request, causationId, correlationId)
     }
 
     @Transactional
@@ -143,6 +146,7 @@ class GrantBadge(
 class GrantSystemBadge(
     private val store: BadgeAwardStore,
     private val outbox: RewardOutbox,
+    private val exposures: DefinitionExposureEvents,
 ) {
     @Transactional
     fun grant(
@@ -152,13 +156,14 @@ class GrantSystemBadge(
     ): BadgeAward? {
         causationId?.let(::requireUuidV7)
         correlationId?.let(::requireUuidV7)
-        return recordBadgeAward(store, outbox, request.toBadgeGrant(), causationId, correlationId)
+        return recordBadgeAward(store, outbox, exposures, request.toBadgeGrant(), causationId, correlationId)
     }
 }
 
 private fun recordBadgeAward(
     store: BadgeAwardStore,
     outbox: RewardOutbox,
+    exposures: DefinitionExposureEvents,
     request: BadgeGrant,
     causationId: UUID?,
     correlationId: UUID?,
@@ -170,13 +175,15 @@ private fun recordBadgeAward(
         return existing
     }
 
-    publishBadgeAward(outbox, award, causationId, correlationId)
+    val exposure = exposures.grantField(DefinitionKind.BADGE, request.badgeId)
+    publishBadgeAward(outbox, award, exposure, causationId, correlationId)
     return award
 }
 
 private fun publishBadgeAward(
     outbox: RewardOutbox,
     award: BadgeAward,
+    exposure: Map<String, Any>?,
     causationId: UUID?,
     correlationId: UUID?,
 ) {
@@ -198,16 +205,17 @@ private fun publishBadgeAward(
             correlationId?.let { put("correlationid", it) }
             put(
                 "data",
-                mapOf(
-                    "awardId" to request.awardId,
-                    "badgeId" to request.badgeId,
-                    "userId" to request.userId,
-                    "tier" to request.tier,
-                    "badgeVisibility" to request.visibility.name,
-                    "awardSequence" to award.sequence,
-                    "source" to mapOf("type" to request.sourceType.name, "id" to request.sourceId),
-                    "grantedAt" to time,
-                ),
+                buildMap {
+                    put("awardId", request.awardId)
+                    put("badgeId", request.badgeId)
+                    put("userId", request.userId)
+                    put("tier", request.tier)
+                    put("badgeVisibility", request.visibility.name)
+                    put("awardSequence", award.sequence)
+                    put("source", mapOf("type" to request.sourceType.name, "id" to request.sourceId))
+                    put("grantedAt", time)
+                    exposure?.let { put("definitionExposure", it) }
+                },
             )
         }
     outbox.append(RewardResultEvent(eventId, BADGE_AWARD_TOPIC, request.awardId, award.grantedAt, envelope))

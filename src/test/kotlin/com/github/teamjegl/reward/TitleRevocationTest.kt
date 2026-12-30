@@ -5,6 +5,7 @@ import com.github.teamjegl.reward.adapter.JdbcTitleCatalog
 import com.github.teamjegl.reward.adapter.kafka.RewardOutboxRelay
 import com.github.teamjegl.reward.application.AdminAuditStore
 import com.github.teamjegl.reward.application.DeactivateTitle
+import com.github.teamjegl.reward.application.DefinitionExposureEvents
 import com.github.teamjegl.reward.application.GrantTitle
 import com.github.teamjegl.reward.application.RevocationActor
 import com.github.teamjegl.reward.application.RevokeTitle
@@ -49,6 +50,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+@Suppress("LongParameterList")
 @SpringBootTest(
     properties = [
         "spring.flyway.schemas=title_revoke_test",
@@ -62,6 +64,7 @@ class TitleRevocationTest
         private val grantTitle: GrantTitle,
         private val revokeTitle: RevokeTitle,
         private val store: TitleAwardStore,
+        private val exposures: DefinitionExposureEvents,
         private val audit: AdminAuditStore,
         private val catalog: JdbcTitleCatalog,
         private val db: JdbcClient,
@@ -208,7 +211,7 @@ class TitleRevocationTest
             val earlier = revoke(TitleRevocationRequest(newId(), awards[0].id, OPERATOR_REVOKED, newId()))
             val untouched = grantTitle.grant(grant(otherTitle))
             db.sql("DELETE FROM outbox_event").update()
-            val deactivation = DeactivateTitle(store, revokeTitle, flag, transactionManager, 2)
+            val deactivation = DeactivateTitle(store, revokeTitle, exposures, flag, transactionManager, 2)
             val cause = newId()
             val evidence = newId()
             val actor = actor()
@@ -241,7 +244,7 @@ class TitleRevocationTest
             assertThrows<TitleGrantUnavailable> { grantTitle.grant(grant(title)) }
             assertThrows<TitleNotFound> { deactivation.deactivate(newId(), cause, evidence, actor) }
             assertThrows<IllegalArgumentException> {
-                DeactivateTitle(store, revokeTitle, flag, transactionManager, 0)
+                DeactivateTitle(store, revokeTitle, exposures, flag, transactionManager, 0)
             }
         }
 

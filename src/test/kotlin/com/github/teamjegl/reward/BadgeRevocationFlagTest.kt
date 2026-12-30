@@ -5,6 +5,7 @@ import com.github.teamjegl.reward.application.BadgeAwardStore
 import com.github.teamjegl.reward.application.BadgeRevocationDisabled
 import com.github.teamjegl.reward.application.BadgeRevocationFlag
 import com.github.teamjegl.reward.application.DeactivateBadge
+import com.github.teamjegl.reward.application.DefinitionExposureEvents
 import com.github.teamjegl.reward.application.GrantSystemBadge
 import com.github.teamjegl.reward.application.RevocationActor
 import com.github.teamjegl.reward.application.RevokeBadge
@@ -17,6 +18,8 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.verifyNoInteractions
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
@@ -105,8 +108,11 @@ class BadgeRevocationFlagTest
             val request = BadgeRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId())
             val actor = RevocationActor(newId(), newId())
             assertThrows<BadgeRevocationDisabled> { revoke.revoke(request, actor) }
-            val deactivate = DeactivateBadge(untouched(), revoke, BadgeRevocationFlag("false"), untouched(), 1)
+            val exposures = mock(DefinitionExposureEvents::class.java)
+            val deactivate =
+                DeactivateBadge(untouched(), revoke, exposures, BadgeRevocationFlag("false"), untouched(), 1)
             assertThrows<BadgeRevocationDisabled> { deactivate.deactivate(newId(), newId(), newId(), actor) }
+            verifyNoInteractions(exposures)
         }
 
         @Test

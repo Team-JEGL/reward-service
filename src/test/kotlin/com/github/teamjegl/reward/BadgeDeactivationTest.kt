@@ -6,6 +6,7 @@ import com.github.teamjegl.reward.application.BadgeAwardStore
 import com.github.teamjegl.reward.application.BadgeNotFound
 import com.github.teamjegl.reward.application.BadgeRevocationFlag
 import com.github.teamjegl.reward.application.DeactivateBadge
+import com.github.teamjegl.reward.application.DefinitionExposureEvents
 import com.github.teamjegl.reward.application.GrantBadge
 import com.github.teamjegl.reward.application.GrantSystemBadge
 import com.github.teamjegl.reward.application.RevocationActor
@@ -49,6 +50,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Deactivating a badge definition blocks further grants and revokes every active award once. */
+@Suppress("LongParameterList")
 @SpringBootTest(
     properties = [
         "spring.flyway.schemas=badge_deactivate_test",
@@ -64,6 +66,7 @@ class BadgeDeactivationTest
         private val revokeBadge: RevokeBadge,
         private val store: BadgeAwardStore,
         private val audit: AdminAuditStore,
+        private val exposures: DefinitionExposureEvents,
         private val db: JdbcClient,
         private val transactionManager: PlatformTransactionManager,
     ) {
@@ -382,7 +385,14 @@ class BadgeDeactivationTest
         }
 
         private fun deactivation(batchSize: Int = 500) =
-            DeactivateBadge(store, revokeBadge, BadgeRevocationFlag("true"), transactionManager, batchSize)
+            DeactivateBadge(
+                store,
+                revokeBadge,
+                exposures,
+                BadgeRevocationFlag("true"),
+                transactionManager,
+                batchSize,
+            )
 
         /**
          * Waits until another session's [statement] is blocked by the caller's open transaction. Each poll uses its

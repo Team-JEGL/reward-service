@@ -1,5 +1,6 @@
 package com.github.teamjegl.reward.application
 
+import com.github.teamjegl.reward.domain.DefinitionKind
 import com.github.teamjegl.reward.domain.TitleAward
 import com.github.teamjegl.reward.domain.TitleRevocationReason
 import com.github.teamjegl.reward.domain.TitleRevocationRequest
@@ -126,6 +127,7 @@ class RevokeTitle(
 class DeactivateTitle(
     private val store: TitleAwardStore,
     private val revokeTitle: RevokeTitle,
+    private val exposures: DefinitionExposureEvents,
     private val flag: TitleRevocationFlag,
     transactionManager: PlatformTransactionManager,
     @param:Value("\${reward.title.deactivation-batch-size:500}") private val batchSize: Int,
@@ -151,7 +153,11 @@ class DeactivateTitle(
         if (!flag.enabled) throw TitleRevocationDisabled()
         listOf(causationId, evidenceId).forEach(::requireUuidV7)
         // After this commit no grant can insert an award for the title, so the batches below drain a closed set.
-        transactions.executeWithoutResult { if (!store.deactivate(titleId)) throw TitleNotFound() }
+        transactions.executeWithoutResult {
+            exposures.recording(DefinitionKind.TITLE, titleId) {
+                if (!store.deactivate(titleId)) throw TitleNotFound()
+            }
+        }
         var total = 0
         do {
             val revoked =

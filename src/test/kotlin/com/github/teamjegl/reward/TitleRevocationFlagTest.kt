@@ -2,6 +2,7 @@ package com.github.teamjegl.reward
 
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.teamjegl.reward.application.DeactivateTitle
+import com.github.teamjegl.reward.application.DefinitionExposureEvents
 import com.github.teamjegl.reward.application.GrantTitle
 import com.github.teamjegl.reward.application.RevocationActor
 import com.github.teamjegl.reward.application.RevokeTitle
@@ -16,6 +17,8 @@ import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.mockito.Mockito.mock
+import org.mockito.Mockito.verifyNoInteractions
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
@@ -104,8 +107,11 @@ class TitleRevocationFlagTest
             val request = TitleRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId())
             val actor = RevocationActor(newId(), newId())
             assertThrows<TitleRevocationDisabled> { revoke.revoke(request, actor) }
-            val deactivate = DeactivateTitle(untouched(), revoke, TitleRevocationFlag("false"), untouched(), 1)
+            val exposures = mock(DefinitionExposureEvents::class.java)
+            val deactivate =
+                DeactivateTitle(untouched(), revoke, exposures, TitleRevocationFlag("false"), untouched(), 1)
             assertThrows<TitleRevocationDisabled> { deactivate.deactivate(newId(), newId(), newId(), actor) }
+            verifyNoInteractions(exposures)
         }
 
         @Test

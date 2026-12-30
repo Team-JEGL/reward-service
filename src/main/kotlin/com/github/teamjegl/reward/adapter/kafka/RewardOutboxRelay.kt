@@ -1,5 +1,6 @@
 package com.github.teamjegl.reward.adapter.kafka
 
+import com.github.teamjegl.reward.application.OutboxLane
 import org.apache.kafka.clients.producer.ProducerRecord
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -18,17 +19,23 @@ class RewardOutboxRelay(
 ) {
     @Scheduled(fixedDelay = 250)
     @Transactional(rollbackFor = [Exception::class])
-    fun publish() {
+    fun publish() = publishNext(OutboxLane.DEFAULT)
+
+    @Transactional(rollbackFor = [Exception::class])
+    fun publish(lane: OutboxLane) = publishNext(lane)
+
+    private fun publishNext(lane: OutboxLane) {
         // Do not overtake a pending event for the same Kafka partition key.
         val pending =
             db
                 .sql(
                     """
                     SELECT id, topic, partition_key, payload FROM outbox_event
-                    WHERE published_at IS NULL
+                    WHERE published_at IS NULL AND lane = :lane
                     ORDER BY sequence_number LIMIT 1 FOR UPDATE
                     """.trimIndent(),
-                ).query { row, _ ->
+                ).param("lane", lane.name)
+                .query { row, _ ->
                     val record =
                         ProducerRecord(row.getString("topic"), row.getString("partition_key"), row.getString("payload"))
                     row.getObject("id", UUID::class.java) to record

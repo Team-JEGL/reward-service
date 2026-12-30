@@ -18,14 +18,15 @@ enum class Rarity {
 
 /**
  * An operator's request to register a badge definition (D-V41-108). [code] is required, unique per table and never
- * changes afterwards. [launchFlag] defaults to launched and [rarity] defaults to [Rarity.COMMON], matching the
+ * changes afterwards. [conditionVisibility] has no default because an omitted value would publish the definition.
+ * [launchFlag] defaults to launched and [rarity] defaults to [Rarity.COMMON], matching the
  * column defaults.
  */
 data class BadgeDraft(
     val code: String,
     val names: Map<String, String>,
+    val conditionVisibility: ConditionVisibility,
     val status: DefinitionStatus = DefinitionStatus.INACTIVE,
-    val conditionVisibility: ConditionVisibility = ConditionVisibility.PUBLIC,
     val launchFlag: Boolean = true,
     val maxAwardCount: Int? = 1,
     val rarity: Rarity = Rarity.COMMON,
