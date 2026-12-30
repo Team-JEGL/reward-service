@@ -1,7 +1,5 @@
 package com.github.teamjegl.reward
 
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.teamjegl.reward.application.AdminAuditStore
 import com.github.teamjegl.reward.application.BadgeAwardStore
 import com.github.teamjegl.reward.application.BadgeNotFound
@@ -56,7 +54,6 @@ class BadgeDeactivationTest
         private val db: JdbcClient,
         private val transactionManager: PlatformTransactionManager,
     ) {
-        private val json = ObjectMapper()
         private val actor = RevocationActor(newId(), newId())
         private val cause = newId()
         private val evidence = newId()
@@ -73,31 +70,35 @@ class BadgeDeactivationTest
             val request = BadgeRevocationRequest(newId(), awards[0].grant.awardId, OPERATOR_REVOKED, newId())
             val earlier = revokeBadge.revoke(request, actor)
             val untouched = grant(newId())
-            db.sql("DELETE FROM outbox_event").update()
+            val deactivatedIds = awards.drop(1).map { it.grant.awardId }.toSet()
+            val expectedAudits =
+                mapOf(awards[0].grant.awardId to ExpectedRevocationAudit(request.evidenceId, actor.userId)) +
+                    deactivatedIds.associateWith { ExpectedRevocationAudit(evidence, actor.userId) }
 
             assertThat(deactivation(2).deactivate(badge, cause, evidence, actor)).isEqualTo(4)
 
-            val events = revokedEvents()
-            assertThat(events.map { it.at("/data/awardId").asText() })
-                .containsExactlyInAnyOrderElementsOf(awards.drop(1).map { it.grant.awardId.toString() })
-            events.forEach { event ->
+            val afterDeactivation = BadgeRevocationReconciliation.verify(db, expectedAudits)
+            val events = afterDeactivation.outbox.filter { it.awardId in deactivatedIds }
+            assertThat(events.map { it.awardId }).containsExactlyInAnyOrderElementsOf(deactivatedIds)
+            events.forEach { entry ->
+                val event = entry.payload
                 assertThat(RewardEventContract.validate("badge.award.revoked.v1", event)).isEmpty()
                 assertThat(event.path("causationid").asText()).isEqualTo(cause.toString())
                 assertThat(event.at("/data/reasonCode").asText()).isEqualTo("DEFINITION_DEACTIVATED")
                 assertThat(event.toString()).doesNotContain(evidence.toString(), actor.userId.toString())
-                val record = audit.find("BADGE_AWARD_REVOKED", "badge-award", event.at("/data/awardId").asText())!!
-                assertThat(record.id.toString()).isEqualTo(event.path("id").asText())
+                val record = audit.find("BADGE_AWARD_REVOKED", "badge-award", entry.awardId.toString())!!
+                assertThat(record.id).isEqualTo(entry.eventId)
                 assertThat(record.reason).isEqualTo("DEFINITION_DEACTIVATED")
                 assertThat(record.evidenceId).isEqualTo(evidence)
                 assertThat(record.actorId).isEqualTo(actor.userId)
                 assertThat(record.correlationId).isEqualTo(cause)
             }
-            assertThat(events.map { it.path("id").asText() }.distinct()).hasSize(4)
             assertThat(store.find(earlier.grant.awardId)).isEqualTo(earlier)
             assertThat(store.find(untouched.grant.awardId)!!.revocation).isNull()
 
             assertThat(deactivation(2).deactivate(badge, cause, evidence, actor)).isZero()
-            assertThat(revokedEvents()).hasSize(4)
+            val afterReplay = BadgeRevocationReconciliation.verify(db, expectedAudits)
+            assertThat(afterReplay).isEqualTo(afterDeactivation)
         }
 
         @Test
@@ -169,6 +170,9 @@ class BadgeDeactivationTest
         fun `a failed batch keeps earlier batches and a retry resumes`() {
             val badge = newId()
             val awards = List(3) { grant(badge) }.sortedBy { it.grant.awardId.toString() }
+            val untouched = grant(newId())
+            val committedIds = awards.take(2).map { it.grant.awardId }.toSet()
+            val allIds = awards.map { it.grant.awardId }.toSet()
             val last = awards.last().grant.awardId
             val reject = "ADD CONSTRAINT reject_last CHECK (payload NOT LIKE '%award.revoked%$last%')"
             db.sql("ALTER TABLE outbox_event $reject").update()
@@ -179,12 +183,103 @@ class BadgeDeactivationTest
             } finally {
                 db.sql("ALTER TABLE outbox_event DROP CONSTRAINT reject_last").update()
             }
-            assertThat(count("SELECT count(*) FROM badge_award WHERE revoked_at IS NOT NULL")).isEqualTo(2)
-            assertThat(count("SELECT count(*) FROM admin_audit_record")).isEqualTo(2)
+
+            // Immediately after interruption: only committed batches are revoked, and the failed award stays active.
+            val afterInterruption = BadgeRevocationReconciliation.verify(db, committedIds, evidence, actor.userId)
+            assertThat(afterInterruption.publishedOutboxCount).isZero()
+            assertThat(afterInterruption.unpublishedOutboxCount).isEqualTo(2)
+            assertThat(BadgeRevocationReconciliation.activeAwardIds(db, badge)).containsExactly(last)
+            assertThat(store.find(untouched.grant.awardId)!!.revocation).isNull()
             assertThat(grantSystemBadge.grant(systemGrant(badge))).isNull()
 
+            // Publish earlier outbox events before resume so published and unpublished events coexist on resume.
+            BadgeRevocationReconciliation.relayPending(db, transactionManager)
+            val afterPublish = BadgeRevocationReconciliation.verify(db, committedIds, evidence, actor.userId)
+            assertThat(afterPublish.publishedOutboxCount).isEqualTo(2)
+            assertThat(afterPublish.unpublishedOutboxCount).isZero()
+
+            // After resume: remaining award is revoked once and earlier revocation IDs remain intact.
             assertThat(deactivation(1).deactivate(badge, cause, evidence, actor)).isEqualTo(1)
-            assertThat(revokedEvents()).hasSize(3)
+            val afterResume = BadgeRevocationReconciliation.verify(db, allIds, evidence, actor.userId)
+            assertThat(afterResume.publishedOutboxCount).isEqualTo(2)
+            assertThat(afterResume.unpublishedOutboxCount).isEqualTo(1)
+            assertThat(BadgeRevocationReconciliation.activeAwardIds(db, badge)).isEmpty()
+            assertThat(store.find(untouched.grant.awardId)!!.revocation).isNull()
+            committedIds.forEach { awardId ->
+                assertThat(afterResume.identityByAwardId()[awardId])
+                    .isEqualTo(afterInterruption.identityByAwardId()[awardId])
+            }
+
+            // After completion re-invocation (before and after relaying the last event): zero changes or duplicates.
+            assertThat(deactivation(1).deactivate(badge, cause, evidence, actor)).isZero()
+            assertThat(BadgeRevocationReconciliation.verify(db, allIds, evidence, actor.userId)).isEqualTo(afterResume)
+
+            BadgeRevocationReconciliation.relayPending(db, transactionManager)
+            assertThat(deactivation(1).deactivate(badge, cause, evidence, actor)).isZero()
+            val afterFinalReplay = BadgeRevocationReconciliation.verify(db, allIds, evidence, actor.userId)
+            assertThat(afterFinalReplay.publishedOutboxCount).isEqualTo(3)
+            assertThat(afterFinalReplay.unpublishedOutboxCount).isZero()
+            assertThat(afterFinalReplay.withoutPublicationState()).isEqualTo(afterResume.withoutPublicationState())
+        }
+
+        @Test
+        fun `mid-batch audit failure rolls back the batch and resumes without gaps or duplicates`() {
+            val badge = newId()
+            val awards = List(5) { grant(badge) }.sortedBy { it.grant.awardId.toString() }
+            val untouched = grant(newId())
+            val firstBatchIds = awards.take(2).map { it.grant.awardId }.toSet()
+            val remainingIds = awards.drop(2).map { it.grant.awardId }.toSet()
+            // In batch 2 ([awards[2], awards[3]]), fail audit insert on awards[3] after outbox insert.
+            val failTarget = awards[3].grant.awardId
+            val reject = "ADD CONSTRAINT reject_target CHECK (target_id <> '$failTarget')"
+            db.sql("ALTER TABLE admin_audit_record $reject").update()
+            try {
+                assertThrows<DataIntegrityViolationException> {
+                    deactivation(2).deactivate(badge, cause, evidence, actor)
+                }
+            } finally {
+                db.sql("ALTER TABLE admin_audit_record DROP CONSTRAINT reject_target").update()
+            }
+
+            // Immediately after interruption: batch 1 stays committed while both awards in batch 2 rolled back cleanly.
+            val afterInterruption = BadgeRevocationReconciliation.verify(db, firstBatchIds, evidence, actor.userId)
+            assertThat(BadgeRevocationReconciliation.activeAwardIds(db, badge))
+                .containsExactlyInAnyOrderElementsOf(remainingIds)
+            assertThat(store.find(untouched.grant.awardId)!!.revocation).isNull()
+
+            // Relay batch 1 so published and unpublished revocation events are both checked after resume.
+            BadgeRevocationReconciliation.relayPending(db, transactionManager)
+
+            // After resume with distinct evidence/actor: batch 1 keeps original audit inputs, resumed awards use new.
+            val resumedEvidence = newId()
+            val resumedActor = RevocationActor(newId(), newId())
+            val expectedAfterResume =
+                firstBatchIds.associateWith { ExpectedRevocationAudit(evidence, actor.userId) } +
+                    remainingIds.associateWith { ExpectedRevocationAudit(resumedEvidence, resumedActor.userId) }
+            assertThat(deactivation(2).deactivate(badge, cause, resumedEvidence, resumedActor)).isEqualTo(3)
+            val afterResume = BadgeRevocationReconciliation.verify(db, expectedAfterResume)
+            assertThat(afterResume.publishedOutboxCount).isEqualTo(2)
+            assertThat(afterResume.unpublishedOutboxCount).isEqualTo(3)
+            assertThat(BadgeRevocationReconciliation.activeAwardIds(db, badge)).isEmpty()
+            firstBatchIds.forEach { awardId ->
+                assertThat(afterResume.identityByAwardId()[awardId])
+                    .isEqualTo(afterInterruption.identityByAwardId()[awardId])
+            }
+            afterResume.outbox.forEach { entry ->
+                assertThat(RewardEventContract.validate("badge.award.revoked.v1", entry.payload)).isEmpty()
+            }
+
+            // After completion re-invocation (same and new causation IDs): no duplicate events or audit rows.
+            assertThat(deactivation(2).deactivate(badge, cause, resumedEvidence, resumedActor)).isZero()
+            assertThat(deactivation(2).deactivate(badge, newId(), newId(), actor)).isZero()
+            assertThat(BadgeRevocationReconciliation.verify(db, expectedAfterResume)).isEqualTo(afterResume)
+
+            BadgeRevocationReconciliation.relayPending(db, transactionManager)
+            assertThat(deactivation(2).deactivate(badge, cause, resumedEvidence, resumedActor)).isZero()
+            val afterFinalReplay = BadgeRevocationReconciliation.verify(db, expectedAfterResume)
+            assertThat(afterFinalReplay.publishedOutboxCount).isEqualTo(5)
+            assertThat(afterFinalReplay.unpublishedOutboxCount).isZero()
+            assertThat(afterFinalReplay.withoutPublicationState()).isEqualTo(afterResume.withoutPublicationState())
         }
 
         @Test
@@ -227,13 +322,6 @@ class BadgeDeactivationTest
         }
 
         private fun count(sql: String): Int = db.sql(sql).query(Int::class.java).single()
-
-        private fun revokedEvents(): List<JsonNode> =
-            db
-                .sql("SELECT payload FROM outbox_event WHERE payload LIKE '%badge.award.revoked.v1%'")
-                .query(String::class.java)
-                .list()
-                .map(json::readTree)
 
         private fun systemGrant(
             badge: UUID,
