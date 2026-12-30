@@ -141,8 +141,9 @@ class BadgeRevocationTest
             assertThrows<BadgeAwardNotFound> {
                 revokeBadge.revoke(BadgeRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId()), actor())
             }
-            assertThat(revokedEvents()).hasSize(1)
-            assertThat(auditCount()).isEqualTo(1)
+            val verified = BadgeRevocationReconciliation.verify(db, setOf(award.grant.awardId))
+            assertThat(verified.identityByAwardId()[award.grant.awardId])
+                .isEqualTo(revoked.revocation!!.revocationId to revoked.revocation.eventId)
         }
 
         @Test
@@ -163,29 +164,91 @@ class BadgeRevocationTest
                         }.map { it.get(10, TimeUnit.SECONDS) }
                 }
             assertThat(results.distinct()).hasSize(1)
-            assertThat(revokedEvents()).hasSize(1)
-            assertThat(auditCount()).isEqualTo(1)
+            val winning = results.first().revocation!!
+            val verified = BadgeRevocationReconciliation.verify(db, setOf(award.grant.awardId))
+            assertThat(verified.identityByAwardId()[award.grant.awardId])
+                .isEqualTo(winning.revocationId to winning.eventId)
         }
 
         @Test
         fun `outbox failure rolls back the revocation and its audit record and permits retry`() {
+            val earlier = grant(badge())
+            val earlierRevoked =
+                revokeBadge.revoke(
+                    BadgeRevocationRequest(newId(), earlier.grant.awardId, OPERATOR_REVOKED, newId()),
+                    actor(),
+                )
+            relayAll()
+
             val award = grant(badge())
             val request = BadgeRevocationRequest(newId(), award.grant.awardId, OPERATOR_REVOKED, newId())
-            val rejectRevoked = "ADD CONSTRAINT reject_revoked CHECK (payload NOT LIKE '%award.revoked%')"
+            val target = award.grant.awardId
+            val rejectRevoked = "ADD CONSTRAINT reject_revoked CHECK (payload NOT LIKE '%award.revoked%$target%')"
             db.sql("ALTER TABLE outbox_event $rejectRevoked").update()
             try {
                 assertThrows<DataIntegrityViolationException> { revokeBadge.revoke(request, actor()) }
             } finally {
                 db.sql("ALTER TABLE outbox_event DROP CONSTRAINT reject_revoked").update()
             }
-            assertThat(store.find(award.grant.awardId)!!.revocation).isNull()
-            assertThat(revokedEvents()).isEmpty()
-            assertThat(auditCount()).isZero()
 
+            // Immediately after interruption: only the earlier published revocation exists; failed award stays active.
+            val afterInterruption = BadgeRevocationReconciliation.verify(db, setOf(earlier.grant.awardId))
+            assertThat(afterInterruption.publishedOutboxCount).isEqualTo(1)
+            assertThat(afterInterruption.unpublishedOutboxCount).isZero()
+            assertThat(store.find(award.grant.awardId)!!.revocation).isNull()
+
+            // After retry: both published and unpublished revocation events reconcile 1:1 without changing earlier IDs.
             val revoked = revokeBadge.revoke(request, actor())
             assertThat(revoked.revocation!!.revocationId).isEqualTo(request.revocationId)
-            assertThat(revokedEvents()).hasSize(1)
-            assertThat(auditCount()).isEqualTo(1)
+            val bothIds = setOf(earlier.grant.awardId, award.grant.awardId)
+            val afterRetry = BadgeRevocationReconciliation.verify(db, bothIds)
+            assertThat(afterRetry.publishedOutboxCount).isEqualTo(1)
+            assertThat(afterRetry.unpublishedOutboxCount).isEqualTo(1)
+            assertThat(afterRetry.identityByAwardId()[earlier.grant.awardId])
+                .isEqualTo(earlierRevoked.revocation!!.revocationId to earlierRevoked.revocation.eventId)
+            assertThat(afterRetry.identityByAwardId()[award.grant.awardId])
+                .isEqualTo(revoked.revocation.revocationId to revoked.revocation.eventId)
+
+            // After completion re-invocation (same and new revocation IDs, before and after relay): no duplicates.
+            assertThat(revokeBadge.revoke(request, actor())).isEqualTo(revoked)
+            val secondRequest = BadgeRevocationRequest(newId(), award.grant.awardId, POLICY_VIOLATION, newId())
+            assertThat(revokeBadge.revoke(secondRequest, actor())).isEqualTo(revoked)
+            assertThat(BadgeRevocationReconciliation.verify(db, bothIds)).isEqualTo(afterRetry)
+
+            relayAll()
+            assertThat(revokeBadge.revoke(request, actor())).isEqualTo(revoked)
+            val afterFinalReplay = BadgeRevocationReconciliation.verify(db, bothIds)
+            assertThat(afterFinalReplay.publishedOutboxCount).isEqualTo(2)
+            assertThat(afterFinalReplay.unpublishedOutboxCount).isZero()
+            assertThat(afterFinalReplay.withoutPublicationState()).isEqualTo(afterRetry.withoutPublicationState())
+        }
+
+        @Test
+        fun `audit failure rolls back the revocation and its outbox event and permits retry`() {
+            val award = grant(badge())
+            val request = BadgeRevocationRequest(newId(), award.grant.awardId, OPERATOR_REVOKED, newId())
+            val target = award.grant.awardId
+            val reject = "ADD CONSTRAINT reject_audit CHECK (target_id <> '$target')"
+            db.sql("ALTER TABLE admin_audit_record $reject").update()
+            try {
+                assertThrows<DataIntegrityViolationException> { revokeBadge.revoke(request, actor()) }
+            } finally {
+                db.sql("ALTER TABLE admin_audit_record DROP CONSTRAINT reject_audit").update()
+            }
+
+            // Immediately after interruption: award, outbox and audit all rolled back together.
+            BadgeRevocationReconciliation.verify(db, emptySet())
+            assertThat(store.find(award.grant.awardId)!!.revocation).isNull()
+
+            // After retry: award, outbox and audit match 1:1 by awardId and revocation identifiers.
+            val revoked = revokeBadge.revoke(request, actor())
+            val afterRetry = BadgeRevocationReconciliation.verify(db, setOf(award.grant.awardId))
+            assertThat(afterRetry.identityByAwardId()[award.grant.awardId])
+                .isEqualTo(revoked.revocation!!.revocationId to revoked.revocation.eventId)
+
+            // After completion re-invocation: stored result returns without duplicate event or audit.
+            assertThat(revokeBadge.revoke(request, actor())).isEqualTo(revoked)
+            assertThat(BadgeRevocationReconciliation.verify(db, setOf(award.grant.awardId))).isEqualTo(afterRetry)
         }
 
         @Test
@@ -291,18 +354,6 @@ class BadgeRevocationTest
                 }
             }
         }
-
-        private fun revokedEvents(): List<String?> =
-            db
-                .sql("SELECT payload FROM outbox_event WHERE payload LIKE '%badge.award.revoked.v1%'")
-                .query(String::class.java)
-                .list()
-
-        private fun auditCount(): Int =
-            db
-                .sql("SELECT count(*) FROM admin_audit_record")
-                .query(Int::class.java)
-                .single()
 
         private fun actor() = RevocationActor(admin, newId())
 
