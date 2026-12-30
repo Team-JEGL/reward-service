@@ -4,10 +4,18 @@ import com.github.teamjegl.reward.application.ChangeDefinitionExposure
 import com.github.teamjegl.reward.application.DefinitionExposureRepublishStore
 import com.github.teamjegl.reward.application.DefinitionExposureSettings
 import com.github.teamjegl.reward.application.DefinitionExposureStore
+import com.github.teamjegl.reward.application.GrantBadge
+import com.github.teamjegl.reward.application.GrantSystemBadge
+import com.github.teamjegl.reward.application.GrantTitle
 import com.github.teamjegl.reward.application.RepublishDefinitionExposure
 import com.github.teamjegl.reward.application.RewardOutbox
+import com.github.teamjegl.reward.domain.BadgeGrant
+import com.github.teamjegl.reward.domain.BadgeSourceType
+import com.github.teamjegl.reward.domain.BadgeVisibility
 import com.github.teamjegl.reward.domain.ConditionVisibility
 import com.github.teamjegl.reward.domain.DefinitionKind
+import com.github.teamjegl.reward.domain.SystemBadgeGrant
+import com.github.teamjegl.reward.domain.TitleGrant
 import com.github.teamjegl.reward.domain.newId
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.BeforeEach
@@ -29,6 +37,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
 /** Republication with the default settings of the application: both kinds OFF and no run ID. */
+@Suppress("LongParameterList")
 @SpringBootTest(
     properties = [
         "spring.flyway.schemas=exposure_republish_test",
@@ -45,6 +54,9 @@ class DefinitionExposureRepublishTest
         private val outbox: RewardOutbox,
         private val transaction: TransactionTemplate,
         private val db: JdbcClient,
+        private val grantBadge: GrantBadge,
+        private val grantSystemBadge: GrantSystemBadge,
+        private val grantTitle: GrantTitle,
     ) {
         private val fixture = DefinitionExposureFixture(db)
 
@@ -66,6 +78,23 @@ class DefinitionExposureRepublishTest
             assertThat(event.version()).isEqualTo(changed.version)
             assertThat(event.visibility()).isEqualTo("HIDDEN")
             assertThat(event.at("/data/changedAt").asText()).isEqualTo(changed.changedAt.toString())
+        }
+
+        @Test
+        fun `the default configuration omits the state from every granted event`() {
+            val badge = fixture.define(DefinitionKind.BADGE)
+            val title = fixture.define(DefinitionKind.TITLE)
+            grantSystemBadge.grant(SystemBadgeGrant(newId(), badge, newId(), null, BadgeVisibility.PUBLIC, newId()))
+            val source = BadgeSourceType.LEVEL_INCREASE
+            grantBadge.grant(
+                BadgeGrant(newId(), badge, newId(), null, BadgeVisibility.PUBLIC, source, newId()),
+                newId(),
+            )
+            grantTitle.grant(TitleGrant(UUID.randomUUID(), newId(), title))
+
+            val events = DefinitionKind.entries.flatMap(fixture::grantEvents)
+            assertThat(events).hasSize(3)
+            assertThat(events).noneMatch { it.path("data").has("definitionExposure") }
         }
 
         @Test

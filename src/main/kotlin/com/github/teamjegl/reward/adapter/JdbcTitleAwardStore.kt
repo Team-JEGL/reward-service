@@ -1,8 +1,6 @@
 package com.github.teamjegl.reward.adapter
 
 import com.github.teamjegl.reward.application.TitleAwardStore
-import com.github.teamjegl.reward.domain.DefinitionExposure
-import com.github.teamjegl.reward.domain.DefinitionKind
 import com.github.teamjegl.reward.domain.TitleAward
 import com.github.teamjegl.reward.domain.TitleGrant
 import com.github.teamjegl.reward.domain.TitleRevocation
@@ -38,8 +36,6 @@ class JdbcTitleAwardStore(
             .query { row, _ -> award(row) }
             .optional()
             .orElse(null)
-
-    override fun exposure(titleId: UUID): DefinitionExposure? = db.definitionExposure(DefinitionKind.TITLE, titleId)
 
     override fun findByKey(key: UUID): TitleAward? = findOne("idempotency_key", key)
 

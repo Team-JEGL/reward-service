@@ -183,7 +183,7 @@ class DefinitionExposurePublishTest
 
         @Test
         fun `registration and deactivation record the state and a repeated deactivation does not`() {
-            val draft = BadgeDraft("BXX1", mapOf("en" to "Fake"), status = DefinitionStatus.ACTIVE)
+            val draft = BadgeDraft("BXX1", mapOf("en" to "Fake"), ConditionVisibility.PUBLIC, DefinitionStatus.ACTIVE)
             register.register(draft)
             assertThat(fixture.stateEvents(DefinitionKind.BADGE).map { it.visibility() }).containsExactly("PUBLIC")
             grantBadge(draft.badgeId)

@@ -4,6 +4,7 @@ import com.github.teamjegl.reward.application.BadgeDefinitionConflict
 import com.github.teamjegl.reward.application.RegisterBadge
 import com.github.teamjegl.reward.domain.BadgeDraft
 import com.github.teamjegl.reward.domain.ConditionVisibility
+import com.github.teamjegl.reward.domain.ConditionVisibility.PUBLIC
 import com.github.teamjegl.reward.domain.DefinitionStatus
 import com.github.teamjegl.reward.domain.Rarity
 import com.github.teamjegl.reward.domain.newId
@@ -54,7 +55,7 @@ class BadgeRegistrationTest
 
         @Test
         fun `the administrator view carries the code and a launch flag that defaults to launched`() {
-            val draft = BadgeDraft("BXX1", mapOf("en-US" to "Fake"), status = DefinitionStatus.ACTIVE)
+            val draft = BadgeDraft("BXX1", mapOf("en-US" to "Fake"), PUBLIC, DefinitionStatus.ACTIVE)
             val badge = register.register(draft).also { created.add(it.badgeId) }
 
             assertThat(badge.badgeId).isEqualTo(draft.badgeId)
@@ -90,15 +91,15 @@ class BadgeRegistrationTest
         fun `codes are unique and immutable and never reach the public catalog`() {
             val badge =
                 register
-                    .register(BadgeDraft("BXX3", mapOf("en-US" to "Fake"), status = DefinitionStatus.ACTIVE))
+                    .register(BadgeDraft("BXX3", mapOf("en-US" to "Fake"), PUBLIC, DefinitionStatus.ACTIVE))
                     .also { created.add(it.badgeId) }
 
-            assertThrows<BadgeDefinitionConflict> { register.register(BadgeDraft("BXX3", emptyMap())) }
+            assertThrows<BadgeDefinitionConflict> { register.register(BadgeDraft("BXX3", emptyMap(), PUBLIC)) }
             assertThrows<BadgeDefinitionConflict> {
-                register.register(BadgeDraft("BXX4", emptyMap(), badgeId = badge.badgeId))
+                register.register(BadgeDraft("BXX4", emptyMap(), PUBLIC, badgeId = badge.badgeId))
             }
-            assertThrows<IllegalArgumentException> { BadgeDraft("bxx5", emptyMap()) }
-            assertThrows<IllegalArgumentException> { BadgeDraft("B", emptyMap()) }
+            assertThrows<IllegalArgumentException> { BadgeDraft("bxx5", emptyMap(), PUBLIC) }
+            assertThrows<IllegalArgumentException> { BadgeDraft("B", emptyMap(), PUBLIC) }
             assertThrows<DataIntegrityViolationException> {
                 db.sql("UPDATE badge_definition SET code = 'BXX6' WHERE id = ?").param(badge.badgeId).update()
             }
@@ -118,7 +119,7 @@ class BadgeRegistrationTest
         fun `codes never reach public title or owned badge and title responses`() {
             val badge =
                 register
-                    .register(BadgeDraft("BXX9", mapOf("en-US" to "Fake"), status = DefinitionStatus.ACTIVE))
+                    .register(BadgeDraft("BXX9", mapOf("en-US" to "Fake"), PUBLIC, DefinitionStatus.ACTIVE))
                     .also { created.add(it.badgeId) }
             val titleId = newId().also(createdTitles::add)
             val owner = newId()

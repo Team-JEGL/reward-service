@@ -2,6 +2,9 @@ package com.github.teamjegl.reward
 
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.github.teamjegl.reward.application.BadgeAwardStore
+import com.github.teamjegl.reward.application.DefinitionExposureEvents
+import com.github.teamjegl.reward.application.DefinitionExposureSettings
+import com.github.teamjegl.reward.application.DefinitionExposureStore
 import com.github.teamjegl.reward.application.GrantBadge
 import com.github.teamjegl.reward.application.GrantSystemBadge
 import com.github.teamjegl.reward.application.RewardResultEvent
@@ -25,6 +28,14 @@ import java.time.Instant
 import java.util.UUID
 
 class BadgeAwardContractTest {
+    // Default settings publish no definition state, so the emitted event matches the fixture without the field.
+    private val exposures =
+        DefinitionExposureEvents(
+            mock(DefinitionExposureStore::class.java),
+            outbox = { error("Unexpected outbox append") },
+            settings = DefinitionExposureSettings("false", "false", "", "", 1),
+        )
+
     @Test
     fun `producer matches the notification consumer fixture`() {
         val json = RewardEventContract.json
@@ -43,7 +54,7 @@ class BadgeAwardContractTest {
         val store = mock(BadgeAwardStore::class.java)
         `when`(store.insert(grant)).thenReturn(BadgeAward(grant, 1, Instant.parse(fixture.path("time").asText())))
         val events = mutableListOf<RewardResultEvent>()
-        GrantSystemBadge(store, outbox = { events.add(it) }).grant(systemGrant)
+        GrantSystemBadge(store, outbox = { events.add(it) }, exposures = exposures).grant(systemGrant)
 
         val emitted = events.single()
         val record =
@@ -68,7 +79,7 @@ class BadgeAwardContractTest {
             BadgeGrant(id, id, id, "example-tier", BadgeVisibility.HIDDEN, BadgeSourceType.LEVEL_INCREASE, id)
         val adminGrant = levelGrant.copy(sourceType = BadgeSourceType.ADMIN_GRANT)
         val store = mock(BadgeAwardStore::class.java)
-        val service = GrantBadge(store, outbox = { error("Unexpected outbox append") })
+        val service = GrantBadge(store, outbox = { error("Unexpected outbox append") }, exposures = exposures)
         assertThrows<IllegalArgumentException> { service.grant(levelGrant, UUID.randomUUID()) }
         assertThrows<IllegalArgumentException> { service.grant(adminGrant, id) }
         verifyNoInteractions(store)
@@ -81,7 +92,7 @@ class BadgeAwardContractTest {
         val store = mock(BadgeAwardStore::class.java)
         `when`(store.launched(id)).thenReturn(false)
         val registry = SimpleMeterRegistry()
-        val service = GrantBadge(store, outbox = { error("Unexpected outbox append") }, meters = registry)
+        val service = GrantBadge(store, { error("Unexpected outbox append") }, exposures, registry)
 
         assertThat(service.grant(grant, id)).isNull()
         assertThat(

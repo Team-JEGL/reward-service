@@ -8,8 +8,6 @@ import com.github.teamjegl.reward.domain.BadgeRevocationReason
 import com.github.teamjegl.reward.domain.BadgeRevocationRequest
 import com.github.teamjegl.reward.domain.BadgeSourceType
 import com.github.teamjegl.reward.domain.BadgeVisibility
-import com.github.teamjegl.reward.domain.DefinitionExposure
-import com.github.teamjegl.reward.domain.DefinitionKind
 import com.github.teamjegl.reward.domain.newId
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
@@ -72,8 +70,6 @@ class JdbcBadgeAwardStore(
             .param("id", badgeId)
             .query(Boolean::class.javaObjectType)
             .single()
-
-    override fun exposure(badgeId: UUID): DefinitionExposure? = db.definitionExposure(DefinitionKind.BADGE, badgeId)
 
     override fun find(awardId: UUID): BadgeAward? = findOne("id", awardId)
 

@@ -36,8 +36,10 @@ interface DefinitionExposureStore {
 class DefinitionNotFound : RuntimeException("Definition does not exist")
 
 /**
- * Switches for definition state events, separate for badges and titles. Default OFF: only an explicit `true` turns a
- * kind on. While a kind is OFF its changes still raise the stored version, and a later republication sends them.
+ * Switches for publishing definition states, separate for badges and titles: state events, their republication and the
+ * `definitionExposure` field of granted events. Default OFF: only an explicit `true` turns a kind on. While a kind is
+ * OFF its changes still raise the stored version, and a later republication sends them. OFF publishes nothing, so it
+ * never withdraws a state that consumers already keep.
  * A republish ID names one republication run; a blank value (default) runs none.
  */
 @Component
@@ -88,6 +90,16 @@ class DefinitionExposureEvents(
         store.find(kind, id)?.takeIf { it.version != before }?.let { outbox.append(definitionExposureEvent(kind, it)) }
         return result
     }
+
+    /**
+     * Optional `data.definitionExposure` of a granted event. Null while the kind is OFF, so that no channel carries a
+     * state before operators have checked the definitions. Call it after the award insert, which keeps the definition
+     * locked until the grant commits.
+     */
+    fun grantField(
+        kind: DefinitionKind,
+        id: UUID,
+    ): Map<String, Any>? = if (settings.enabled(kind)) store.find(kind, id)?.stateFields() else null
 }
 
 /**
@@ -113,8 +125,7 @@ class ChangeDefinitionExposure(
     }
 }
 
-/** Optional `data.definitionExposure` of the granted events. */
-internal fun DefinitionExposure.toGrantField(): Map<String, Any> {
+private fun DefinitionExposure.stateFields(): Map<String, Any> {
     val state = visibility.name
     return mapOf("visibility" to state, "version" to version)
 }
@@ -165,7 +176,7 @@ internal fun definitionExposureEvent(
             "dataschema" to "urn:team-jegl:contracts:${names.service}:event:${names.type}",
             "partitionkey" to exposure.definitionId,
             "data" to
-                mapOf(names.idField to exposure.definitionId) + exposure.toGrantField() + mapOf("changedAt" to time),
+                mapOf(names.idField to exposure.definitionId) + exposure.stateFields() + mapOf("changedAt" to time),
         )
     return RewardResultEvent(
         eventId,

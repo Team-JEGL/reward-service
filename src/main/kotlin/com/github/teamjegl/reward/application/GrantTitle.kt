@@ -1,6 +1,6 @@
 package com.github.teamjegl.reward.application
 
-import com.github.teamjegl.reward.domain.DefinitionExposure
+import com.github.teamjegl.reward.domain.DefinitionKind
 import com.github.teamjegl.reward.domain.TitleAward
 import com.github.teamjegl.reward.domain.TitleGrant
 import com.github.teamjegl.reward.domain.TitleRevocationRequest
@@ -15,9 +15,6 @@ private const val TITLE_AWARD_REVOKED = "title.award.revoked.v1"
 
 interface TitleAwardStore {
     fun insert(grant: TitleGrant): TitleAward?
-
-    /** Current state of the definition. [insert] keeps it locked until the grant commits. */
-    fun exposure(titleId: UUID): DefinitionExposure?
 
     fun findByKey(key: UUID): TitleAward?
 
@@ -46,6 +43,7 @@ class TitleGrantUnavailable : RuntimeException("Title is unavailable or has alre
 class GrantTitle(
     private val store: TitleAwardStore,
     private val outbox: RewardOutbox,
+    private val exposures: DefinitionExposureEvents,
 ) {
     /**
      * Internal entry point for trusted callers. Retry a grant with the same idempotency key. A user can hold one
@@ -73,7 +71,7 @@ class GrantTitle(
                 buildMap {
                     put("version", 1)
                     put("grantedAt", time)
-                    store.exposure(request.titleId)?.let { put("definitionExposure", it.toGrantField()) }
+                    exposures.grantField(DefinitionKind.TITLE, request.titleId)?.let { put("definitionExposure", it) }
                 },
             ),
         )
