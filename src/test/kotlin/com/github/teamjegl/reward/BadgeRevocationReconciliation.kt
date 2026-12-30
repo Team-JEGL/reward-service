@@ -44,11 +44,19 @@ internal data class RevokedOutboxEntry(
 
 internal data class RevokedAuditEntry(
     val auditId: UUID,
-    val awardId: UUID,
+    val action: String,
+    val targetNamespace: String,
+    val targetType: String,
+    val targetId: String,
     val reasonCode: String,
     val evidenceId: UUID?,
     val actorId: UUID,
     val correlationId: UUID,
+)
+
+internal data class ExpectedRevocationAudit(
+    val evidenceId: UUID,
+    val actorId: UUID,
 )
 
 internal data class BadgeRevocationSnapshot(
@@ -71,6 +79,8 @@ internal data class BadgeRevocationSnapshot(
 internal object BadgeRevocationReconciliation {
     private const val REVOKED_EVENT_TYPE = "badge.award.revoked.v1"
     private const val BADGE_AWARD_TOPIC = "badge.award.events"
+    private const val REWARD_TARGET_NAMESPACE = "reward"
+    private const val BADGE_AWARD_TARGET_TYPE = "badge-award"
     private val json = ObjectMapper()
 
     fun capture(db: JdbcClient): BadgeRevocationSnapshot =
@@ -82,16 +92,27 @@ internal object BadgeRevocationReconciliation {
 
     fun verify(
         db: JdbcClient,
+        expectedAudits: Map<UUID, ExpectedRevocationAudit>,
+    ): BadgeRevocationSnapshot = verify(capture(db), expectedAudits)
+
+    fun verify(
+        db: JdbcClient,
         expectedAwardIds: Set<UUID>,
-    ): BadgeRevocationSnapshot = verify(capture(db), expectedAwardIds)
+        expectedEvidenceId: UUID,
+        expectedActorId: UUID,
+    ): BadgeRevocationSnapshot =
+        verify(
+            db,
+            expectedAwardIds.associateWith { ExpectedRevocationAudit(expectedEvidenceId, expectedActorId) },
+        )
 
     fun verify(
         snapshot: BadgeRevocationSnapshot,
-        expectedAwardIds: Set<UUID>,
+        expectedAudits: Map<UUID, ExpectedRevocationAudit>,
     ): BadgeRevocationSnapshot {
         verifyPerStoreUniqueness(snapshot)
-        verifyIdentifierSets(snapshot, expectedAwardIds)
-        verifyMetadataSets(snapshot)
+        verifyIdentifierSets(snapshot, expectedAudits.keys)
+        verifyMetadataSets(snapshot, expectedAudits)
         return snapshot
     }
 
@@ -138,8 +159,20 @@ internal object BadgeRevocationReconciliation {
         assertExactlyOnePerId("outbox revoked eventId", snapshot.outbox.map { it.eventId })
         assertExactlyOnePerId("outbox revoked row id", snapshot.outbox.map { it.rowId })
 
-        assertExactlyOnePerId("audit target awardId", snapshot.audits.map { it.awardId })
+        assertExactlyOnePerId("audit targetId", snapshot.audits.map { it.targetId })
         assertExactlyOnePerId("audit record id", snapshot.audits.map { it.auditId })
+
+        snapshot.audits.forEach { entry ->
+            assertThat(entry.action)
+                .describedAs("audit action for target=${entry.targetId}")
+                .isEqualTo(BADGE_AWARD_REVOKED_ACTION)
+            assertThat(entry.targetNamespace)
+                .describedAs("audit target_namespace for target=${entry.targetId}")
+                .isEqualTo(REWARD_TARGET_NAMESPACE)
+            assertThat(entry.targetType)
+                .describedAs("audit target_type for target=${entry.targetId}")
+                .isEqualTo(BADGE_AWARD_TARGET_TYPE)
+        }
 
         snapshot.outbox.forEach { entry ->
             assertThat(entry.rowId).describedAs("outbox row id matches event id").isEqualTo(entry.eventId)
@@ -154,14 +187,15 @@ internal object BadgeRevocationReconciliation {
         snapshot: BadgeRevocationSnapshot,
         expectedAwardIds: Set<UUID>,
     ) {
-        val awardIds = snapshot.awards.map { it.awardId }.toSet()
-        val outboxAwardIds = snapshot.outbox.map { it.awardId }.toSet()
-        val auditAwardIds = snapshot.audits.map { it.awardId }.toSet()
+        val expectedIdStrings = expectedAwardIds.map(UUID::toString).toSet()
+        val awardIdStrings = snapshot.awards.map { it.awardId.toString() }.toSet()
+        val outboxAwardIdStrings = snapshot.outbox.map { it.awardId.toString() }.toSet()
+        val auditTargetIds = snapshot.audits.map { it.targetId }.toSet()
 
-        assertZeroBidirectionalDiff("expected awards", expectedAwardIds, "revoked awards", awardIds)
-        assertZeroBidirectionalDiff("revoked awards", awardIds, "outbox revoked events", outboxAwardIds)
-        assertZeroBidirectionalDiff("revoked awards", awardIds, "revocation audits", auditAwardIds)
-        assertZeroBidirectionalDiff("outbox revoked events", outboxAwardIds, "revocation audits", auditAwardIds)
+        assertZeroBidirectionalDiff("expected awards", expectedIdStrings, "revoked awards", awardIdStrings)
+        assertZeroBidirectionalDiff("revoked awards", awardIdStrings, "outbox revoked events", outboxAwardIdStrings)
+        assertZeroBidirectionalDiff("revoked awards", awardIdStrings, "revocation audits", auditTargetIds)
+        assertZeroBidirectionalDiff("outbox revoked events", outboxAwardIdStrings, "revocation audits", auditTargetIds)
 
         assertZeroBidirectionalDiff(
             "revoked awards (revocationId)",
@@ -176,15 +210,18 @@ internal object BadgeRevocationReconciliation {
             snapshot.outbox.map { it.awardId to it.revocationId }.toSet(),
         )
 
-        val awardEventPairs = snapshot.awards.map { it.awardId to it.eventId }.toSet()
-        val outboxEventPairs = snapshot.outbox.map { it.awardId to it.eventId }.toSet()
-        val auditEventPairs = snapshot.audits.map { it.awardId to it.auditId }.toSet()
+        val awardEventPairs = snapshot.awards.map { it.awardId.toString() to it.eventId }.toSet()
+        val outboxEventPairs = snapshot.outbox.map { it.awardId.toString() to it.eventId }.toSet()
+        val auditEventPairs = snapshot.audits.map { it.targetId to it.auditId }.toSet()
         assertZeroBidirectionalDiff("revoked awards (awardId, eventId)", awardEventPairs, "outbox", outboxEventPairs)
         assertZeroBidirectionalDiff("revoked awards (awardId, eventId)", awardEventPairs, "audits", auditEventPairs)
         assertZeroBidirectionalDiff("outbox (awardId, eventId)", outboxEventPairs, "audits", auditEventPairs)
     }
 
-    private fun verifyMetadataSets(snapshot: BadgeRevocationSnapshot) {
+    private fun verifyMetadataSets(
+        snapshot: BadgeRevocationSnapshot,
+        expectedAudits: Map<UUID, ExpectedRevocationAudit>,
+    ) {
         assertZeroBidirectionalDiff(
             "revoked awards (awardId, badgeId)",
             snapshot.awards.map { it.awardId to it.badgeId }.toSet(),
@@ -199,9 +236,9 @@ internal object BadgeRevocationReconciliation {
         )
         assertZeroBidirectionalDiff(
             "revoked awards (awardId, reasonCode)",
-            snapshot.awards.map { it.awardId to it.reasonCode }.toSet(),
-            "audits (awardId, reasonCode)",
-            snapshot.audits.map { it.awardId to it.reasonCode }.toSet(),
+            snapshot.awards.map { it.awardId.toString() to it.reasonCode }.toSet(),
+            "audits (targetId, reasonCode)",
+            snapshot.audits.map { it.targetId to it.reasonCode }.toSet(),
         )
         assertZeroBidirectionalDiff(
             "revoked awards (awardId, causationId)",
@@ -211,9 +248,18 @@ internal object BadgeRevocationReconciliation {
         )
         assertZeroBidirectionalDiff(
             "revoked awards (awardId, correlationId)",
-            snapshot.awards.map { it.awardId to (it.causationId ?: it.eventId) }.toSet(),
-            "audits (awardId, correlationId)",
-            snapshot.audits.map { it.awardId to it.correlationId }.toSet(),
+            snapshot.awards.map { it.awardId.toString() to (it.causationId ?: it.eventId) }.toSet(),
+            "audits (targetId, correlationId)",
+            snapshot.audits.map { it.targetId to it.correlationId }.toSet(),
+        )
+        assertZeroBidirectionalDiff(
+            "expected audits (awardId, evidenceId, actorId)",
+            expectedAudits
+                .map { (awardId, expected) ->
+                    Triple<String, UUID?, UUID>(awardId.toString(), expected.evidenceId, expected.actorId)
+                }.toSet(),
+            "audits (targetId, evidenceId, actorId)",
+            snapshot.audits.map { Triple(it.targetId, it.evidenceId, it.actorId) }.toSet(),
         )
     }
 
@@ -274,16 +320,18 @@ internal object BadgeRevocationReconciliation {
         db
             .sql(
                 """
-                SELECT id, target_id, reason, evidence_id, actor_id, correlation_id
+                SELECT id, action, target_namespace, target_type, target_id, reason, evidence_id, actor_id,
+                    correlation_id
                 FROM admin_audit_record
-                WHERE action = :action AND target_namespace = 'reward' AND target_type = 'badge-award'
                 ORDER BY recorded_at, id
                 """.trimIndent(),
-            ).param("action", BADGE_AWARD_REVOKED_ACTION)
-            .query { row, _ ->
+            ).query { row, _ ->
                 RevokedAuditEntry(
                     auditId = row.getObject("id", UUID::class.java),
-                    awardId = UUID.fromString(row.getString("target_id")),
+                    action = row.getString("action"),
+                    targetNamespace = row.getString("target_namespace"),
+                    targetType = row.getString("target_type"),
+                    targetId = row.getString("target_id"),
                     reasonCode = row.getString("reason"),
                     evidenceId = row.getObject("evidence_id", UUID::class.java),
                     actorId = row.getObject("actor_id", UUID::class.java),
@@ -318,6 +366,7 @@ internal object BadgeRevocationReconciliation {
 
 class BadgeRevocationReconciliationTest {
     private val json = ObjectMapper()
+    private val defaultExpected = ExpectedRevocationAudit(evidenceId = newId(), actorId = newId())
 
     @Test
     fun `fails when one missing award and one duplicate outbox event have the same total count`() {
@@ -335,7 +384,7 @@ class BadgeRevocationReconciliationTest {
 
         assertThat(snapshot.outbox).hasSize(2)
         assertThrows<AssertionError> {
-            BadgeRevocationReconciliation.verify(snapshot, setOf(first.awardId, second.awardId))
+            BadgeRevocationReconciliation.verify(snapshot, expectedMap(first, second))
         }
     }
 
@@ -355,7 +404,7 @@ class BadgeRevocationReconciliationTest {
 
         assertThat(snapshot.audits).hasSize(2)
         assertThrows<AssertionError> {
-            BadgeRevocationReconciliation.verify(snapshot, setOf(first.awardId, second.awardId))
+            BadgeRevocationReconciliation.verify(snapshot, expectedMap(first, second))
         }
     }
 
@@ -377,8 +426,8 @@ class BadgeRevocationReconciliationTest {
                 audits = listOf(auditEntry(award).copy(auditId = newId())),
             )
 
-        assertThrows<AssertionError> { BadgeRevocationReconciliation.verify(wrongRevocation, setOf(award.awardId)) }
-        assertThrows<AssertionError> { BadgeRevocationReconciliation.verify(wrongAuditEvent, setOf(award.awardId)) }
+        assertThrows<AssertionError> { BadgeRevocationReconciliation.verify(wrongRevocation, expectedMap(award)) }
+        assertThrows<AssertionError> { BadgeRevocationReconciliation.verify(wrongAuditEvent, expectedMap(award)) }
     }
 
     @Test
@@ -397,8 +446,91 @@ class BadgeRevocationReconciliationTest {
 
         assertThat(snapshot.outbox).hasSize(2)
         assertThrows<AssertionError> {
-            BadgeRevocationReconciliation.verify(snapshot, setOf(first.awardId, second.awardId))
+            BadgeRevocationReconciliation.verify(snapshot, expectedMap(first, second))
         }
+    }
+
+    @Test
+    fun `fails when an expected award is missing from all three stores together`() {
+        val badge = newId()
+        val cause = newId()
+        val first = revokedAward(badge, cause)
+        val missing = revokedAward(badge, cause)
+        val snapshot =
+            BadgeRevocationSnapshot(
+                awards = listOf(first),
+                outbox = listOf(outboxEntry(first, published = true)),
+                audits = listOf(auditEntry(first)),
+            )
+
+        val error =
+            assertThrows<AssertionError> {
+                BadgeRevocationReconciliation.verify(snapshot, expectedMap(first, missing))
+            }
+        assertThat(error.message).contains("expected awards", missing.awardId.toString())
+    }
+
+    @Test
+    fun `fails when an unexpected audit action or target type is present`() {
+        val badge = newId()
+        val cause = newId()
+        val award = revokedAward(badge, cause)
+        val extraAction =
+            auditEntry(award).copy(
+                auditId = newId(),
+                action = "TITLE_AWARD_REVOKED",
+                targetId = newId().toString(),
+            )
+        val extraTargetType =
+            auditEntry(award).copy(
+                auditId = newId(),
+                targetType = "title-award",
+                targetId = newId().toString(),
+            )
+        val withExtraAction =
+            BadgeRevocationSnapshot(
+                awards = listOf(award),
+                outbox = listOf(outboxEntry(award, published = false)),
+                audits = listOf(auditEntry(award), extraAction),
+            )
+        val withExtraTarget =
+            BadgeRevocationSnapshot(
+                awards = listOf(award),
+                outbox = listOf(outboxEntry(award, published = false)),
+                audits = listOf(auditEntry(award), extraTargetType),
+            )
+
+        assertThrows<AssertionError> { BadgeRevocationReconciliation.verify(withExtraAction, expectedMap(award)) }
+        assertThrows<AssertionError> { BadgeRevocationReconciliation.verify(withExtraTarget, expectedMap(award)) }
+    }
+
+    @Test
+    fun `fails when audit evidenceId or actorId mismatches expected test inputs`() {
+        val badge = newId()
+        val cause = newId()
+        val award = revokedAward(badge, cause)
+        val wrongEvidence =
+            BadgeRevocationSnapshot(
+                awards = listOf(award),
+                outbox = listOf(outboxEntry(award, published = false)),
+                audits = listOf(auditEntry(award).copy(evidenceId = newId())),
+            )
+        val missingEvidence =
+            BadgeRevocationSnapshot(
+                awards = listOf(award),
+                outbox = listOf(outboxEntry(award, published = false)),
+                audits = listOf(auditEntry(award).copy(evidenceId = null)),
+            )
+        val wrongActor =
+            BadgeRevocationSnapshot(
+                awards = listOf(award),
+                outbox = listOf(outboxEntry(award, published = false)),
+                audits = listOf(auditEntry(award).copy(actorId = newId())),
+            )
+
+        assertThrows<AssertionError> { BadgeRevocationReconciliation.verify(wrongEvidence, expectedMap(award)) }
+        assertThrows<AssertionError> { BadgeRevocationReconciliation.verify(missingEvidence, expectedMap(award)) }
+        assertThrows<AssertionError> { BadgeRevocationReconciliation.verify(wrongActor, expectedMap(award)) }
     }
 
     @Test
@@ -414,10 +546,12 @@ class BadgeRevocationReconciliationTest {
                 audits = listOf(auditEntry(first), auditEntry(second)),
             )
 
-        val verified = BadgeRevocationReconciliation.verify(snapshot, setOf(first.awardId, second.awardId))
+        val verified = BadgeRevocationReconciliation.verify(snapshot, expectedMap(first, second))
         assertThat(verified.publishedOutboxCount).isEqualTo(1)
         assertThat(verified.unpublishedOutboxCount).isEqualTo(1)
     }
+
+    private fun expectedMap(vararg awards: RevokedAwardEntry) = awards.associate { it.awardId to defaultExpected }
 
     private fun revokedAward(
         badgeId: UUID,
@@ -451,10 +585,13 @@ class BadgeRevocationReconciliationTest {
     private fun auditEntry(award: RevokedAwardEntry) =
         RevokedAuditEntry(
             auditId = award.eventId,
-            awardId = award.awardId,
+            action = BADGE_AWARD_REVOKED_ACTION,
+            targetNamespace = "reward",
+            targetType = "badge-award",
+            targetId = award.awardId.toString(),
             reasonCode = award.reasonCode,
-            evidenceId = newId(),
-            actorId = newId(),
+            evidenceId = defaultExpected.evidenceId,
+            actorId = defaultExpected.actorId,
             correlationId = award.causationId ?: award.eventId,
         )
 }

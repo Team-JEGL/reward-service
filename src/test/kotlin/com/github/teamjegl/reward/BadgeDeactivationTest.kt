@@ -70,12 +70,14 @@ class BadgeDeactivationTest
             val request = BadgeRevocationRequest(newId(), awards[0].grant.awardId, OPERATOR_REVOKED, newId())
             val earlier = revokeBadge.revoke(request, actor)
             val untouched = grant(newId())
-            val allAwardIds = awards.map { it.grant.awardId }.toSet()
+            val deactivatedIds = awards.drop(1).map { it.grant.awardId }.toSet()
+            val expectedAudits =
+                mapOf(awards[0].grant.awardId to ExpectedRevocationAudit(request.evidenceId, actor.userId)) +
+                    deactivatedIds.associateWith { ExpectedRevocationAudit(evidence, actor.userId) }
 
             assertThat(deactivation(2).deactivate(badge, cause, evidence, actor)).isEqualTo(4)
 
-            val afterDeactivation = BadgeRevocationReconciliation.verify(db, allAwardIds)
-            val deactivatedIds = awards.drop(1).map { it.grant.awardId }.toSet()
+            val afterDeactivation = BadgeRevocationReconciliation.verify(db, expectedAudits)
             val events = afterDeactivation.outbox.filter { it.awardId in deactivatedIds }
             assertThat(events.map { it.awardId }).containsExactlyInAnyOrderElementsOf(deactivatedIds)
             events.forEach { entry ->
@@ -95,7 +97,7 @@ class BadgeDeactivationTest
             assertThat(store.find(untouched.grant.awardId)!!.revocation).isNull()
 
             assertThat(deactivation(2).deactivate(badge, cause, evidence, actor)).isZero()
-            val afterReplay = BadgeRevocationReconciliation.verify(db, allAwardIds)
+            val afterReplay = BadgeRevocationReconciliation.verify(db, expectedAudits)
             assertThat(afterReplay).isEqualTo(afterDeactivation)
         }
 
@@ -183,7 +185,7 @@ class BadgeDeactivationTest
             }
 
             // Immediately after interruption: only committed batches are revoked, and the failed award stays active.
-            val afterInterruption = BadgeRevocationReconciliation.verify(db, committedIds)
+            val afterInterruption = BadgeRevocationReconciliation.verify(db, committedIds, evidence, actor.userId)
             assertThat(afterInterruption.publishedOutboxCount).isZero()
             assertThat(afterInterruption.unpublishedOutboxCount).isEqualTo(2)
             assertThat(BadgeRevocationReconciliation.activeAwardIds(db, badge)).containsExactly(last)
@@ -192,13 +194,13 @@ class BadgeDeactivationTest
 
             // Publish earlier outbox events before resume so published and unpublished events coexist on resume.
             BadgeRevocationReconciliation.relayPending(db, transactionManager)
-            val afterPublish = BadgeRevocationReconciliation.verify(db, committedIds)
+            val afterPublish = BadgeRevocationReconciliation.verify(db, committedIds, evidence, actor.userId)
             assertThat(afterPublish.publishedOutboxCount).isEqualTo(2)
             assertThat(afterPublish.unpublishedOutboxCount).isZero()
 
             // After resume: remaining award is revoked once and earlier revocation IDs remain intact.
             assertThat(deactivation(1).deactivate(badge, cause, evidence, actor)).isEqualTo(1)
-            val afterResume = BadgeRevocationReconciliation.verify(db, allIds)
+            val afterResume = BadgeRevocationReconciliation.verify(db, allIds, evidence, actor.userId)
             assertThat(afterResume.publishedOutboxCount).isEqualTo(2)
             assertThat(afterResume.unpublishedOutboxCount).isEqualTo(1)
             assertThat(BadgeRevocationReconciliation.activeAwardIds(db, badge)).isEmpty()
@@ -210,11 +212,11 @@ class BadgeDeactivationTest
 
             // After completion re-invocation (before and after relaying the last event): zero changes or duplicates.
             assertThat(deactivation(1).deactivate(badge, cause, evidence, actor)).isZero()
-            assertThat(BadgeRevocationReconciliation.verify(db, allIds)).isEqualTo(afterResume)
+            assertThat(BadgeRevocationReconciliation.verify(db, allIds, evidence, actor.userId)).isEqualTo(afterResume)
 
             BadgeRevocationReconciliation.relayPending(db, transactionManager)
             assertThat(deactivation(1).deactivate(badge, cause, evidence, actor)).isZero()
-            val afterFinalReplay = BadgeRevocationReconciliation.verify(db, allIds)
+            val afterFinalReplay = BadgeRevocationReconciliation.verify(db, allIds, evidence, actor.userId)
             assertThat(afterFinalReplay.publishedOutboxCount).isEqualTo(3)
             assertThat(afterFinalReplay.unpublishedOutboxCount).isZero()
             assertThat(afterFinalReplay.withoutPublicationState()).isEqualTo(afterResume.withoutPublicationState())
@@ -227,7 +229,6 @@ class BadgeDeactivationTest
             val untouched = grant(newId())
             val firstBatchIds = awards.take(2).map { it.grant.awardId }.toSet()
             val remainingIds = awards.drop(2).map { it.grant.awardId }.toSet()
-            val allIds = awards.map { it.grant.awardId }.toSet()
             // In batch 2 ([awards[2], awards[3]]), fail audit insert on awards[3] after outbox insert.
             val failTarget = awards[3].grant.awardId
             val reject = "ADD CONSTRAINT reject_target CHECK (target_id <> '$failTarget')"
@@ -241,7 +242,7 @@ class BadgeDeactivationTest
             }
 
             // Immediately after interruption: batch 1 stays committed while both awards in batch 2 rolled back cleanly.
-            val afterInterruption = BadgeRevocationReconciliation.verify(db, firstBatchIds)
+            val afterInterruption = BadgeRevocationReconciliation.verify(db, firstBatchIds, evidence, actor.userId)
             assertThat(BadgeRevocationReconciliation.activeAwardIds(db, badge))
                 .containsExactlyInAnyOrderElementsOf(remainingIds)
             assertThat(store.find(untouched.grant.awardId)!!.revocation).isNull()
@@ -249,9 +250,14 @@ class BadgeDeactivationTest
             // Relay batch 1 so published and unpublished revocation events are both checked after resume.
             BadgeRevocationReconciliation.relayPending(db, transactionManager)
 
-            // After resume: remaining 3 awards are revoked cleanly across the resumed batches.
-            assertThat(deactivation(2).deactivate(badge, cause, evidence, actor)).isEqualTo(3)
-            val afterResume = BadgeRevocationReconciliation.verify(db, allIds)
+            // After resume with distinct evidence/actor: batch 1 keeps original audit inputs, resumed awards use new.
+            val resumedEvidence = newId()
+            val resumedActor = RevocationActor(newId(), newId())
+            val expectedAfterResume =
+                firstBatchIds.associateWith { ExpectedRevocationAudit(evidence, actor.userId) } +
+                    remainingIds.associateWith { ExpectedRevocationAudit(resumedEvidence, resumedActor.userId) }
+            assertThat(deactivation(2).deactivate(badge, cause, resumedEvidence, resumedActor)).isEqualTo(3)
+            val afterResume = BadgeRevocationReconciliation.verify(db, expectedAfterResume)
             assertThat(afterResume.publishedOutboxCount).isEqualTo(2)
             assertThat(afterResume.unpublishedOutboxCount).isEqualTo(3)
             assertThat(BadgeRevocationReconciliation.activeAwardIds(db, badge)).isEmpty()
@@ -264,13 +270,13 @@ class BadgeDeactivationTest
             }
 
             // After completion re-invocation (same and new causation IDs): no duplicate events or audit rows.
-            assertThat(deactivation(2).deactivate(badge, cause, evidence, actor)).isZero()
+            assertThat(deactivation(2).deactivate(badge, cause, resumedEvidence, resumedActor)).isZero()
             assertThat(deactivation(2).deactivate(badge, newId(), newId(), actor)).isZero()
-            assertThat(BadgeRevocationReconciliation.verify(db, allIds)).isEqualTo(afterResume)
+            assertThat(BadgeRevocationReconciliation.verify(db, expectedAfterResume)).isEqualTo(afterResume)
 
             BadgeRevocationReconciliation.relayPending(db, transactionManager)
-            assertThat(deactivation(2).deactivate(badge, cause, evidence, actor)).isZero()
-            val afterFinalReplay = BadgeRevocationReconciliation.verify(db, allIds)
+            assertThat(deactivation(2).deactivate(badge, cause, resumedEvidence, resumedActor)).isZero()
+            val afterFinalReplay = BadgeRevocationReconciliation.verify(db, expectedAfterResume)
             assertThat(afterFinalReplay.publishedOutboxCount).isEqualTo(5)
             assertThat(afterFinalReplay.unpublishedOutboxCount).isZero()
             assertThat(afterFinalReplay.withoutPublicationState()).isEqualTo(afterResume.withoutPublicationState())
