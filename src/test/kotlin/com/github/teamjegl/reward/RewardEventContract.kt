@@ -59,14 +59,26 @@ internal object RewardEventContract {
     }
 
     fun verifyExamples(type: String) {
-        val validator = factory.getSchema(schema(type))
+        val schema = schema(type)
+        val validator = factory.getSchema(schema)
         val examples = File("contracts/events/examples/$type").listFiles().orEmpty()
-        assertThat(examples.map { it.name }).contains("valid-basic.json")
+        assertThat(examples.map { it.name }).anyMatch { it.startsWith("valid-") }
         examples.forEach { example ->
-            assertThat(validator.validate(json.readTree(example)).isEmpty())
+            val event = json.readTree(example)
+            assertThat(validator.validate(event).isEmpty() && fieldsAgree(schema, event))
                 .describedAs(example.name)
                 .isEqualTo(example.name.startsWith("valid-"))
         }
+    }
+
+    /** Rules a JSON schema cannot express: the partition key and time repeat the declared data fields. */
+    fun fieldsAgree(
+        schema: JsonNode,
+        event: JsonNode,
+    ): Boolean {
+        val time = schema.path("x-event-time")
+        return event.path("partitionkey") == event.at(schema.path("x-partition-key").asText()) &&
+            (time.isMissingNode || event.path("time") == event.at(time.asText()))
     }
 
     /** Uses the repository copy when one exists, otherwise the promoted schema from the common-contracts JAR. */
@@ -87,6 +99,9 @@ class RewardEventContractTest {
     @Test
     fun `draft examples match their declared validity`() {
         RewardEventContract.verifyExamples("badge.award.granted.v1")
+        RewardEventContract.verifyExamples("badge.award.definition-exposure-changed.v1")
+        RewardEventContract.verifyExamples("title.award.granted.v1")
+        RewardEventContract.verifyExamples("title.award.definition-exposure-changed.v1")
         RewardEventContract.verifyExamples("reward.experience.granted.v1")
         RewardEventContract.verifyExamples("reward.level.increased.v1")
     }

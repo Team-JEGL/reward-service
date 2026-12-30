@@ -7,12 +7,16 @@ import org.springframework.stereotype.Component
 import java.time.Instant
 import java.util.UUID
 
+/** Events of one lane are relayed in order; lanes do not wait for each other. */
+enum class OutboxLane { DEFAULT, BADGE_EXPOSURE, TITLE_EXPOSURE }
+
 data class RewardResultEvent(
     val id: UUID,
     val topic: String,
     val partitionKey: UUID,
     val time: Instant,
     val envelope: Map<String, Any?>,
+    val lane: OutboxLane = OutboxLane.DEFAULT,
 )
 
 fun interface RewardOutbox {

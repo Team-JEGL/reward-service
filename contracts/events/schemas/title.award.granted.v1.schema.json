@@ -82,6 +82,27 @@
           "type": "string",
           "format": "date-time",
           "pattern": "Z$"
+        },
+        "definitionExposure": {
+          "type": "object",
+          "description": "지급 시점의 정의 공개 상태. 선택 필드다.",
+          "required": [
+            "visibility",
+            "version"
+          ],
+          "properties": {
+            "visibility": {
+              "enum": [
+                "PUBLIC",
+                "HIDDEN"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:badge-service:event:badge.award.definition-exposure-changed.v1",
+  "title": "badge.award.definition-exposure-changed.v1 — 배지 정의 공개 상태 변경됨",
+  "description": "배지 정의의 공개 상태(PUBLIC/HIDDEN)와 단조 증가 버전을 전달한다. time은 data.changedAt과 같으며, 같은 상태를 재발행할 때는 이벤트 id만 새로 만들고 version과 changedAt은 유지한다. 소비자는 정의별로 version이 가장 큰 값만 유지한다.",
+  "x-topic": "badge.award.events",
+  "x-producer": "badge-service",
+  "x-consumers": [
+    "user-service"
+  ],
+  "x-partition-key": "/data/badgeId",
+  "x-event-time": "/data/changedAt",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "badge.award.definition-exposure-changed.v1"
+    },
+    "source": {
+      "const": "/badge-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^badge-definition/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$",
+      "description": "badge-definition/<data.badgeId>"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:badge-service:event:badge.award.definition-exposure-changed.v1"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "badgeId",
+        "visibility",
+        "version",
+        "changedAt"
+      ],
+      "properties": {
+        "badgeId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "visibility": {
+          "enum": [
+            "PUBLIC",
+            "HIDDEN"
+          ],
+          "description": "정의의 공개 상태. 모르는 값은 소비자가 HIDDEN으로 다루며, 값을 추가할 때는 version을 올려 발행하거나 새 이벤트 버전을 쓴다."
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "정의별 단조 증가 버전. 생산자가 정의 행을 바꾸는 같은 트랜잭션과 공개 상태 계산 규칙 변경 시 올리며 삭제 후 재등록·복원으로 되돌아가지 않는다. 소비자는 가장 큰 값만 유지하며 같은 version에 다른 값이 오면 계약 위반으로 보고 HIDDEN을 택한다."
+        },
+        "changedAt": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "Z$",
+          "description": "공개 상태 변경 시각(UTC). 봉투 time과 같다."
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    }
+  }
+}

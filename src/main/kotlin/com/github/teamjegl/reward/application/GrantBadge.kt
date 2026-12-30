@@ -5,6 +5,7 @@ import com.github.teamjegl.reward.domain.BadgeGrant
 import com.github.teamjegl.reward.domain.BadgeRevocationRequest
 import com.github.teamjegl.reward.domain.BadgeSourceType
 import com.github.teamjegl.reward.domain.BadgeVisibility
+import com.github.teamjegl.reward.domain.DefinitionExposure
 import com.github.teamjegl.reward.domain.SystemBadgeGrant
 import com.github.teamjegl.reward.domain.newId
 import com.github.teamjegl.reward.domain.requireUuidV7
@@ -27,6 +28,9 @@ interface BadgeAwardStore {
 
     /** Whether the definition is launched. An unknown ID counts as launched, as a first grant registers it so. */
     fun launched(badgeId: UUID): Boolean
+
+    /** Current state of the definition. [insert] keeps it locked until the grant commits. */
+    fun exposure(badgeId: UUID): DefinitionExposure?
 
     fun find(awardId: UUID): BadgeAward?
 
@@ -170,13 +174,14 @@ private fun recordBadgeAward(
         return existing
     }
 
-    publishBadgeAward(outbox, award, causationId, correlationId)
+    publishBadgeAward(outbox, award, store.exposure(request.badgeId), causationId, correlationId)
     return award
 }
 
 private fun publishBadgeAward(
     outbox: RewardOutbox,
     award: BadgeAward,
+    exposure: DefinitionExposure?,
     causationId: UUID?,
     correlationId: UUID?,
 ) {
@@ -198,16 +203,17 @@ private fun publishBadgeAward(
             correlationId?.let { put("correlationid", it) }
             put(
                 "data",
-                mapOf(
-                    "awardId" to request.awardId,
-                    "badgeId" to request.badgeId,
-                    "userId" to request.userId,
-                    "tier" to request.tier,
-                    "badgeVisibility" to request.visibility.name,
-                    "awardSequence" to award.sequence,
-                    "source" to mapOf("type" to request.sourceType.name, "id" to request.sourceId),
-                    "grantedAt" to time,
-                ),
+                buildMap {
+                    put("awardId", request.awardId)
+                    put("badgeId", request.badgeId)
+                    put("userId", request.userId)
+                    put("tier", request.tier)
+                    put("badgeVisibility", request.visibility.name)
+                    put("awardSequence", award.sequence)
+                    put("source", mapOf("type" to request.sourceType.name, "id" to request.sourceId))
+                    put("grantedAt", time)
+                    exposure?.let { put("definitionExposure", it.toGrantField()) }
+                },
             )
         }
     outbox.append(RewardResultEvent(eventId, BADGE_AWARD_TOPIC, request.awardId, award.grantedAt, envelope))

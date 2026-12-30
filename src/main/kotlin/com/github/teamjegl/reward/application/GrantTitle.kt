@@ -1,5 +1,6 @@
 package com.github.teamjegl.reward.application
 
+import com.github.teamjegl.reward.domain.DefinitionExposure
 import com.github.teamjegl.reward.domain.TitleAward
 import com.github.teamjegl.reward.domain.TitleGrant
 import com.github.teamjegl.reward.domain.TitleRevocationRequest
@@ -8,12 +9,15 @@ import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import java.util.UUID
 
-private const val TITLE_AWARD_TOPIC = "title.award.events"
+internal const val TITLE_AWARD_TOPIC = "title.award.events"
 private const val TITLE_AWARD_GRANTED = "title.award.granted.v1"
 private const val TITLE_AWARD_REVOKED = "title.award.revoked.v1"
 
 interface TitleAwardStore {
     fun insert(grant: TitleGrant): TitleAward?
+
+    /** Current state of the definition. [insert] keeps it locked until the grant commits. */
+    fun exposure(titleId: UUID): DefinitionExposure?
 
     fun findByKey(key: UUID): TitleAward?
 
@@ -66,7 +70,11 @@ class GrantTitle(
                 time,
                 null,
                 // An award stream starts with the grant (1) and may end with a revocation (2).
-                mapOf("version" to 1, "grantedAt" to time),
+                buildMap {
+                    put("version", 1)
+                    put("grantedAt", time)
+                    store.exposure(request.titleId)?.let { put("definitionExposure", it.toGrantField()) }
+                },
             ),
         )
         return award

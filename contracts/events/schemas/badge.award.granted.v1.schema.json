@@ -96,7 +96,8 @@
           "enum": [
             "PUBLIC",
             "HIDDEN"
-          ]
+          ],
+          "description": "보유자의 전시 설정. 정의의 공개 상태(definitionExposure)와 다르다."
         },
         "awardSequence": {
           "type": "integer",
@@ -110,6 +111,27 @@
           "type": "string",
           "format": "date-time",
           "pattern": "Z$"
+        },
+        "definitionExposure": {
+          "type": "object",
+          "description": "지급 시점의 정의 공개 상태. 선택 필드이며 지급 기록의 전시 설정과 다르다.",
+          "required": [
+            "visibility",
+            "version"
+          ],
+          "properties": {
+            "visibility": {
+              "enum": [
+                "PUBLIC",
+                "HIDDEN"
+              ]
+            },
+            "version": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          "additionalProperties": false
         }
       },
       "additionalProperties": false

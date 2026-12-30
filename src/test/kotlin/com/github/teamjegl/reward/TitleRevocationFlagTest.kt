@@ -104,7 +104,8 @@ class TitleRevocationFlagTest
             val request = TitleRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId())
             val actor = RevocationActor(newId(), newId())
             assertThrows<TitleRevocationDisabled> { revoke.revoke(request, actor) }
-            val deactivate = DeactivateTitle(untouched(), revoke, TitleRevocationFlag("false"), untouched(), 1)
+            val deactivate =
+                DeactivateTitle(untouched(), revoke, untouched(), TitleRevocationFlag("false"), untouched(), 1)
             assertThrows<TitleRevocationDisabled> { deactivate.deactivate(newId(), newId(), newId(), actor) }
         }
 

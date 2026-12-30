@@ -105,7 +105,8 @@ class BadgeRevocationFlagTest
             val request = BadgeRevocationRequest(newId(), newId(), OPERATOR_REVOKED, newId())
             val actor = RevocationActor(newId(), newId())
             assertThrows<BadgeRevocationDisabled> { revoke.revoke(request, actor) }
-            val deactivate = DeactivateBadge(untouched(), revoke, BadgeRevocationFlag("false"), untouched(), 1)
+            val deactivate =
+                DeactivateBadge(untouched(), revoke, untouched(), BadgeRevocationFlag("false"), untouched(), 1)
             assertThrows<BadgeRevocationDisabled> { deactivate.deactivate(newId(), newId(), newId(), actor) }
         }
 

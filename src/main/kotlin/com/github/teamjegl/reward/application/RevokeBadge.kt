@@ -3,6 +3,7 @@ package com.github.teamjegl.reward.application
 import com.github.teamjegl.reward.domain.BadgeAward
 import com.github.teamjegl.reward.domain.BadgeRevocationReason
 import com.github.teamjegl.reward.domain.BadgeRevocationRequest
+import com.github.teamjegl.reward.domain.DefinitionKind
 import com.github.teamjegl.reward.domain.newId
 import com.github.teamjegl.reward.domain.requireUuidV7
 import org.springframework.beans.factory.annotation.Value
@@ -127,6 +128,7 @@ class RevokeBadge(
 class DeactivateBadge(
     private val store: BadgeAwardStore,
     private val revokeBadge: RevokeBadge,
+    private val exposures: DefinitionExposureEvents,
     private val flag: BadgeRevocationFlag,
     transactionManager: PlatformTransactionManager,
     @param:Value("\${reward.badge.deactivation-batch-size:500}") private val batchSize: Int,
@@ -152,7 +154,11 @@ class DeactivateBadge(
         if (!flag.enabled) throw BadgeRevocationDisabled()
         listOf(causationId, evidenceId).forEach(::requireUuidV7)
         // After this commit no grant can insert an award for the badge, so the batches below drain a closed set.
-        transactions.executeWithoutResult { if (!store.deactivate(badgeId)) throw BadgeNotFound() }
+        transactions.executeWithoutResult {
+            exposures.recording(DefinitionKind.BADGE, badgeId) {
+                if (!store.deactivate(badgeId)) throw BadgeNotFound()
+            }
+        }
         var total = 0
         do {
             val revoked =
