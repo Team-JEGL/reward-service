@@ -55,9 +55,9 @@ class RepublishDefinitionExposure(
         val batch = store.page(kind, cursor.lastDefinitionId, settings.republishBatchSize)
         if (batch.isEmpty()) {
             runs.complete(kind, runId)
-            return
+        } else {
+            batch.forEach { outbox.append(definitionExposureEvent(kind, it)) }
+            runs.advance(kind, runId, batch.last().definitionId)
         }
-        batch.forEach { outbox.append(definitionExposureEvent(kind, it)) }
-        runs.advance(kind, runId, batch.last().definitionId)
     }
 }

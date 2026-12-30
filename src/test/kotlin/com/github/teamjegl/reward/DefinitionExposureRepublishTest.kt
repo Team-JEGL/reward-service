@@ -26,6 +26,7 @@ import org.springframework.transaction.support.TransactionTemplate
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** Republication with the default settings of the application: both kinds OFF and no run ID. */
 @SpringBootTest(
@@ -135,15 +136,27 @@ class DefinitionExposureRepublishTest
         }
 
         @Test
-        fun `instances that share a run do not record a batch twice`() {
+        fun `an instance that shares a run waits for the open batch and does not repeat it`() {
             val kind = DefinitionKind.BADGE
-            repeat(4) { fixture.define(kind) }
+            repeat(6) { fixture.define(kind) }
             val run = newId()
-            Executors.newFixedThreadPool(4).use { executor ->
-                List(4) { executor.submit { step(republish(kind, run), kind) } }
-                    .forEach { it.get(30, TimeUnit.SECONDS) }
+            step(republish(kind, run), kind)
+            fixture.markRelayed()
+            Executors.newSingleThreadExecutor().use { executor ->
+                val other =
+                    checkNotNull(
+                        transaction.execute {
+                            // The run is read but its position has not moved yet.
+                            checkNotNull(runs.open(kind, run))
+                            val waiting = executor.submit { step(republish(kind, run), kind) }
+                            assertThrows<TimeoutException> { waiting.get(1, TimeUnit.SECONDS) }
+                            republish(kind, run).step(kind)
+                            waiting
+                        },
+                    )
+                other.get(30, TimeUnit.SECONDS)
             }
-            assertThat(fixture.stateEvents(kind)).hasSize(2)
+            assertThat(fixture.stateEvents(kind)).hasSize(4)
         }
 
         @ParameterizedTest
@@ -180,7 +193,7 @@ class DefinitionExposureRepublishTest
             },
         )
 
-        private fun service(settings: DefinitionExposureSettings) = RepublishDefinitionExposure(store, runs, outbox, settings)
+        private fun service(using: DefinitionExposureSettings) = RepublishDefinitionExposure(store, runs, outbox, using)
 
         private fun settings(
             badge: String = "false",

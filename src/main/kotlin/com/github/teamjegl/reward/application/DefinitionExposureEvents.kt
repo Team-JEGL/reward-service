@@ -114,7 +114,10 @@ class ChangeDefinitionExposure(
 }
 
 /** Optional `data.definitionExposure` of the granted events. */
-internal fun DefinitionExposure.toGrantField(): Map<String, Any> = mapOf("visibility" to visibility.name, "version" to version)
+internal fun DefinitionExposure.toGrantField(): Map<String, Any> {
+    val state = visibility.name
+    return mapOf("visibility" to state, "version" to version)
+}
 
 private data class ExposureEventNames(
     val type: String,

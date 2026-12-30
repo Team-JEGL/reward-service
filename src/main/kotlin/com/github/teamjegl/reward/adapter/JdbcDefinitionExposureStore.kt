@@ -98,7 +98,8 @@ class JdbcDefinitionExposureStore(
     ) {
         db
             .sql(
-                "UPDATE definition_exposure_republish SET completed_at = clock_timestamp() WHERE kind = ? AND run_id = ?",
+                "UPDATE definition_exposure_republish SET completed_at = clock_timestamp() " +
+                    "WHERE kind = ? AND run_id = ?",
             ).param(kind.name)
             .param(runId)
             .update()

@@ -50,6 +50,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** Deactivating a badge definition blocks further grants and revokes every active award once. */
+@Suppress("LongParameterList")
 @SpringBootTest(
     properties = [
         "spring.flyway.schemas=badge_deactivate_test",

@@ -50,6 +50,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+@Suppress("LongParameterList")
 @SpringBootTest(
     properties = [
         "spring.flyway.schemas=title_revoke_test",

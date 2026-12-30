@@ -80,16 +80,20 @@ V11은 열·제약·트리거만 추가하고 기존 값을 바꾸지 않습니�
    WHERE code IS NULL
    ORDER BY id;
    ```
-2. **비공개 운영 카탈로그 대조 및 1회 `UPDATE`:** 트랜잭션 안에서 `code IS NULL` 조건을 함께 걸어 행마다 정확히 한 번 설정합니다. 같은 `UPDATE`에서 비공개 운영 카탈로그 기준의 `rarity`도 함께 설정해, V12 기본값 `COMMON`이 그대로 남지 않게 합니다. V11 불변 트리거는 `OLD.code IS NULL`일 때만 최초 설정을 허용하며, 커밋 시점이 아니라 `UPDATE` 문을 실행하는 순간 작동합니다. 따라서 한 번 값이 설정된 뒤에는 커밋 전이라도 같은 트랜잭션 안에서 다시 `UPDATE`해 바로잡는 것도 거부됩니다(수정·`NULL` 초기화 모두). 실행 전에 대상 ID·코드·희귀도를 재확인하고, 갱신 건수가 `1`이 아니거나 값이 틀렸으면 `ROLLBACK`한 뒤 처음부터 다시 실행합니다.
+2. **비공개 운영 카탈로그 대조 및 1회 `UPDATE`:** 트랜잭션 안에서 `code IS NULL` 조건을 함께 걸어 행마다 정확히 한 번 설정합니다. **`condition_visibility`와 `launch_flag`를 `code`와 같은 `UPDATE`에서 반드시 정합니다.** `code`가 있다는 것만으로 분류가 끝난 것이 아니며, 두 열은 기본값이 있어 빠뜨려도 오류가 나지 않습니다. 비공개 운영 카탈로그 기준의 `rarity`도 함께 설정해, V12 기본값 `COMMON`이 그대로 남지 않게 합니다. V11 불변 트리거는 `OLD.code IS NULL`일 때만 최초 설정을 허용하며, 커밋 시점이 아니라 `UPDATE` 문을 실행하는 순간 작동합니다. 따라서 한 번 값이 설정된 뒤에는 커밋 전이라도 같은 트랜잭션 안에서 다시 `UPDATE`해 바로잡는 것도 거부됩니다(수정·`NULL` 초기화 모두). 실행 전에 대상 ID·코드·공개 여부·출시 여부·희귀도를 재확인하고, 갱신 건수가 `1`이 아니거나 값이 틀렸으면 `ROLLBACK`한 뒤 처음부터 다시 실행합니다.
    ```sql
    BEGIN;
    UPDATE badge_definition
-   SET code = '<비공개-운영-코드>', rarity = '<비공개-운영-희귀도>'
+   SET code = '<비공개-운영-코드>',
+       condition_visibility = '<PUBLIC 또는 HIDDEN>',
+       launch_flag = <TRUE 또는 FALSE>,
+       rarity = '<비공개-운영-희귀도>'
    WHERE id = '<대상-uuid>' AND code IS NULL;
    -- 갱신 건수가 1이고 값이 맞으면 커밋, 아니면 ROLLBACK 후 처음부터 다시 실행
    COMMIT;
    ```
-3. **`NOT NULL` 전환 전제 확인:** 아래 조회 결과가 모두 `0`이고 첫 지급의 암묵 등록을 제거한 애플리케이션 배포가 완료된 뒤, 별도 Flyway 마이그레이션으로 `ALTER TABLE ... ALTER COLUMN code SET NOT NULL`을 적용합니다.
+3. **상태 재발행:** 운영 SQL은 버전만 올리고 이벤트는 만들지 않습니다. 작업을 마치면 [정의 공개 상태](#정의-공개-상태-발행-flyway-v15-d-v41-132)를 재발행합니다.
+4. **`NOT NULL` 전환 전제 확인:** 아래 조회 결과가 모두 `0`이고 첫 지급의 암묵 등록을 제거한 애플리케이션 배포가 완료된 뒤, 별도 Flyway 마이그레이션으로 `ALTER TABLE ... ALTER COLUMN code SET NOT NULL`을 적용합니다.
    ```sql
    SELECT count(*) FROM badge_definition WHERE code IS NULL;
    SELECT count(*) FROM title_definition WHERE code IS NULL;
@@ -102,6 +106,61 @@ V11은 열·제약·트리거만 추가하고 기존 값을 바꾸지 않습니�
 공개 목록(`GET /api/v1/badges`, `GET /api/v1/titles`), 본인 목록(`GET /api/v1/badges/me`, `GET /api/v1/titles/me`), 관리자 등록 표현(`AdminBadge`)에 `rarity`를 포함합니다. 공개 목록은 기존 노출 기준(`ACTIVE`·`PUBLIC`·`launch_flag = true`)을 그대로 적용하며 희귀도별 개수·합계 필드를 두지 않으므로, 미획득 히든 항목은 희귀도로도 희귀도별 개수로도 존재가 드러나지 않습니다. 내부 배지 보상 확인 API(`GET /api/v1/internal/badge-reward-eligibility/{badgeId}`)는 `rarity`를 반환하지 않습니다. "획득자에게만 보이는 희귀도" 표시는 미결로 이번 범위에서 제외합니다.
 
 Flyway V12는 잠금 대기 최대 5초로 두 테이블에 `NOT NULL DEFAULT 'COMMON'` 열과 CHECK 제약만 추가합니다. 기존 행은 다른 열 변경 없이 `COMMON`으로 채워지며, 구버전 애플리케이션은 `rarity` 열을 읽거나 쓰지 않으므로 혼재 실행과 애플리케이션 롤백이 가능합니다.
+
+## 정의 공개 상태 발행 (Flyway V15, D-V41-132)
+
+배지·칭호 정의마다 공개 상태(`PUBLIC`/`HIDDEN`)와 버전을 발행합니다. 상태는 `ListedDefinitions.kt`의 `EXPOSED` 한 곳에서 계산합니다. 공개 카탈로그 조건(`ACTIVE`·`PUBLIC`·`launch_flag = true`)을 만족하고 `code`가 있으면 `PUBLIC`, 나머지는 `HIDDEN`입니다. 공개 카탈로그의 조건은 그대로입니다.
+
+- **지급 이벤트:** `badge.award.granted.v1`과 `title.award.granted.v1`의 `data.definitionExposure`(`visibility`, `version`)에 지급 시점의 상태를 항상 싣습니다. `badgeVisibility`는 보유자의 전시 설정으로 뜻이 다릅니다. 회수 이벤트에는 싣지 않습니다.
+- **상태 이벤트:** `badge.award.definition-exposure-changed.v1`, `title.award.definition-exposure-changed.v1`을 기존 `badge.award.events`, `title.award.events` 토픽에 정의 ID를 키로 발행합니다. `RegisterBadge`, `ChangeDefinitionExposure`(조건 공개 여부·출시 여부 변경), `DeactivateBadge`, `DeactivateTitle`이 정의를 바꾸는 트랜잭션에서 Outbox에 기록합니다. 버전이 그대로면 기록하지 않습니다. 모두 내부 진입점이며 HTTP API는 없습니다.
+- **버전:** `status`, `condition_visibility`, `launch_flag`, `code` 중 하나라도 바뀌면 DB 트리거가 `exposure_version`을 올리고 `exposure_changed_at`을 갱신합니다. 운영 SQL과 이전 버전 애플리케이션의 변경에도 적용됩니다. 값은 시퀀스 하나에서 받으므로 정의를 지우고 다시 등록해도 되돌아가지 않으며, 1씩 늘지는 않습니다. 버전을 낮추는 `UPDATE`는 거부합니다.
+- 상태 계산 규칙을 바꾸는 마이그레이션은 모든 정의를 `SET exposure_version = DEFAULT`로 올리고, 새로 쓰는 열을 트리거에도 넣어야 합니다.
+
+### 설정
+
+| 환경 변수 | 기본값 | 설명 |
+| --- | --- | --- |
+| `REWARD_BADGE_DEFINITION_EXPOSURE_ENABLED` | `false` | 배지 상태 이벤트의 기록·릴레이·재발행 |
+| `REWARD_TITLE_DEFINITION_EXPOSURE_ENABLED` | `false` | 칭호 상태 이벤트의 기록·릴레이·재발행 |
+| `REWARD_BADGE_DEFINITION_EXPOSURE_REPUBLISH_ID` | 빈 값 | 배지 재발행 회차 ID(UUID). 빈 값이면 실행하지 않음 |
+| `REWARD_TITLE_DEFINITION_EXPOSURE_REPUBLISH_ID` | 빈 값 | 칭호 재발행 회차 ID(UUID). 빈 값이면 실행하지 않음 |
+| `REWARD_DEFINITION_EXPOSURE_REPUBLISH_BATCH_SIZE` | `50` | 재발행 묶음 크기 |
+
+켜짐은 정확히 `true`일 때뿐입니다. 회차 ID의 형식이 틀리면 기동에 실패합니다. 꺼져 있는 동안의 변경도 버전에는 남으므로, 켠 뒤 재발행하면 현재 상태가 나갑니다. 지급 이벤트의 `definitionExposure`는 이 설정과 관계없이 실립니다.
+
+기존 릴레이는 맨 앞 이벤트가 실패하면 뒤 이벤트를 보내지 않습니다. 상태 이벤트는 `outbox_event.lane`으로 배지·칭호 줄을 따로 두고 전용 스레드에서 보내므로, 한 줄이 막혀도 다른 줄과 기존 이벤트(지급·회수·XP·레벨)는 계속 나갑니다. 끄면 그 줄의 남은 이벤트도 보내지 않습니다. 칭호 지급·회수 이벤트는 지금처럼 기존 줄을 씁니다.
+
+### 재발행
+
+회차 ID를 새 UUID로 정하면 모든 정의의 현재 상태를 ID 순서로 한 번 발행합니다. 이벤트 ID만 새로 만들고 버전과 변경 시각은 유지합니다. 앞 묶음이 모두 나간 뒤에 다음 묶음을 기록하며, 묶음과 진행 위치는 한 트랜잭션에서 커밋합니다. 진행 상황은 `definition_exposure_republish`에 남아 재시작하면 이어서 하고, 여러 인스턴스가 함께 실행해도 같은 회차는 한 번만 발행합니다. `completed_at`이 채워지면 끝난 것입니다.
+
+```sql
+SELECT kind, run_id, last_definition_id, completed_at FROM definition_exposure_republish;
+```
+
+정의를 운영 SQL로 바꾼 뒤에는(등록, 활성화, `code` 채우기, 공개·출시 여부 변경) 새 회차 ID로 재발행합니다.
+
+### 배포 순서
+
+1. 상태를 저장하는 user-service를 모든 인스턴스에 먼저 배포하고 소비를 켭니다. 배지는 `USER_BADGE_AWARD_CONSUMER_ENABLED`, 칭호는 `USER_TITLE_AWARD_CONSUMER_ENABLED`를 따릅니다.
+2. 두 설정을 끈 채로 모든 reward 인스턴스를 이 버전으로 교체합니다. 이전 버전은 `lane`을 구분하지 않으므로, 섞여 있는 동안 켜지 않습니다.
+3. `code`가 있는 정의까지 포함해 `condition_visibility`와 `launch_flag`가 운영 카탈로그와 맞는지 확인합니다.
+4. 배지 설정을 켭니다. 칭호 설정은 `title.award.events` 토픽·ACL과 user-service 칭호 소비자가 준비된 뒤에 따로 켭니다.
+5. **모든 reward 인스턴스의 교체가 끝난 뒤 새 회차 ID로 마지막 재발행을 한 번 합니다.** 이전 버전 인스턴스가 바꾼 상태는 이벤트로 나가지 않았기 때문입니다. 교체 중에 이미 재발행했더라도 다시 합니다.
+
+- 무중단 적용: V15는 잠금 대기가 최대 5초이고, 두 정의 테이블(작은 테이블)의 CHECK 검증만 기존 행을 읽습니다. `outbox_event`에는 상수 기본값 열만 추가합니다. 새 열에는 모두 기본값이 있어 이전 버전의 `INSERT`도 그대로 동작합니다.
+- 롤백: 두 설정을 먼저 끄고, 이전 버전이 상태 이벤트를 기존 줄에서 보내지 않도록 미발행 상태 이벤트를 지운 뒤 애플리케이션만 되돌립니다. 지운 상태는 다시 배포한 뒤 재발행으로 복구합니다. 스키마는 유지합니다.
+  ```sql
+  DELETE FROM outbox_event WHERE published_at IS NULL AND lane <> 'DEFAULT';
+  ```
+- DB를 백업에서 복원하면 버전도 과거로 돌아갑니다. 발행을 켜기 전에 시퀀스를 이미 발행한 버전보다 크게 올리고, 모든 정의의 버전을 올린 뒤 재발행합니다.
+  ```sql
+  SELECT setval('definition_exposure_version_seq', <발행한 최대 버전보다 큰 값>);
+  UPDATE badge_definition SET exposure_version = DEFAULT;
+  UPDATE title_definition SET exposure_version = DEFAULT;
+  ```
+
+새 이벤트 스키마와 예시는 ai-team `777bb6c`의 사본입니다(`contracts/events`).
 
 ## 배지 공개 보상 확인
 

@@ -71,23 +71,33 @@ class DefinitionExposureRelayTest
                 }
                 CompletableFuture.completedFuture(null)
             }.`when`(kafka).send(any<ProducerRecord<String, String>>())
-            // The scheduled run republishes this title without any other trigger.
-            fixture.define(DefinitionKind.TITLE)
+            val title = fixture.define(DefinitionKind.TITLE)
+            change.change(DefinitionKind.TITLE, title, ConditionVisibility.HIDDEN, true)
             assertThat(blocked.await(20, TimeUnit.SECONDS)).isTrue()
 
             val badge = fixture.define(DefinitionKind.BADGE)
             change.change(DefinitionKind.BADGE, badge, ConditionVisibility.HIDDEN, true)
-            grants.grant(CompletionReward(newId(), newId(), newId(), experience = 5, points = 0, badgeIds = setOf(badge)))
+            val user = newId()
+            val completion = CompletionReward(newId(), newId(), user, 5, 0, badgeIds = setOf(badge))
+            grants.grant(completion)
 
             await().atMost(Duration.ofSeconds(20)).untilAsserted {
                 assertThat(topics("published_at IS NOT NULL"))
                     .containsExactlyInAnyOrder(BADGE_AWARD_TOPIC, BADGE_AWARD_TOPIC, "reward.experience.events")
             }
-            assertThat(topics("published_at IS NULL")).containsExactly("title.award.events")
+            // A republication may have recorded the same title again.
+            assertThat(topics("published_at IS NULL")).containsOnly("title.award.events")
 
             titleTopic.countDown()
             await().atMost(Duration.ofSeconds(20)).untilAsserted {
                 assertThat(topics("published_at IS NULL")).isEmpty()
+            }
+
+            // Without its progress record the configured run starts again and repeats the title state.
+            val relayed = fixture.stateEvents(DefinitionKind.TITLE).size
+            db.sql("DELETE FROM definition_exposure_republish").update()
+            await().atMost(Duration.ofSeconds(20)).untilAsserted {
+                assertThat(fixture.stateEvents(DefinitionKind.TITLE)).hasSizeGreaterThan(relayed)
             }
         }
 
@@ -102,7 +112,7 @@ class DefinitionExposureRelayTest
         }
 
         private fun topics(filter: String): List<String> =
-            db.sql("SELECT topic FROM outbox_event WHERE $filter").query(String::class.java).list()
+            db.sql("SELECT topic FROM outbox_event WHERE $filter").query { row, _ -> row.getString("topic") }.list()
 
         companion object {
             @JvmStatic

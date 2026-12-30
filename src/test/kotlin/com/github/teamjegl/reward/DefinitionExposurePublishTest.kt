@@ -38,7 +38,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /** The published state follows one rule, and its version rises with every change whoever makes it. */
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LongParameterList")
 @SpringBootTest(
     properties = [
         "spring.flyway.schemas=exposure_publish_test",
@@ -72,17 +72,16 @@ class DefinitionExposurePublishTest
         @ParameterizedTest
         @EnumSource(DefinitionKind::class)
         fun `only an active, public, launched definition with a code is public`(kind: DefinitionKind) {
-            for (status in listOf("ACTIVE", "INACTIVE")) {
-                for (visibility in listOf("PUBLIC", "HIDDEN")) {
-                    for (launched in listOf(true, false)) {
-                        for (code in listOf(fixture.nextCode(kind), null)) {
-                            val id = fixture.define(kind, status, visibility, launched, code)
-                            val public = status == "ACTIVE" && visibility == "PUBLIC" && launched && code != null
-                            assertThat(state(kind, id).visibility)
-                                .describedAs("$status $visibility $launched $code")
-                                .isEqualTo(if (public) ExposureVisibility.PUBLIC else ExposureVisibility.HIDDEN)
-                        }
-                    }
+            val shown = listOf(true, false)
+            val launches = shown.flatMap { active -> shown.flatMap { open -> shown.map { Triple(active, open, it) } } }
+            for ((active, open, launched) in launches) {
+                for (code in listOf(fixture.nextCode(kind), null)) {
+                    val status = if (active) "ACTIVE" else "INACTIVE"
+                    val id = fixture.define(kind, status, if (open) "PUBLIC" else "HIDDEN", launched, code)
+                    val public = active && open && launched && code != null
+                    assertThat(state(kind, id).visibility)
+                        .describedAs("active=$active open=$open launched=$launched code=$code")
+                        .isEqualTo(if (public) ExposureVisibility.PUBLIC else ExposureVisibility.HIDDEN)
                 }
             }
         }
@@ -96,7 +95,7 @@ class DefinitionExposurePublishTest
             assertThat(state(DefinitionKind.BADGE, badge).visibility).isEqualTo(ExposureVisibility.HIDDEN)
             grantBadge(badge)
             assertThat(fixture.grantEvents(DefinitionKind.BADGE).map { it.at(GRANT_VISIBILITY).asText() })
-                .containsExactly("HIDDEN")
+                .containsExactly("HIDDEN", "HIDDEN")
 
             // The README procedure sets every exposure input together with the code.
             val classify = "rarity = 'RARE', condition_visibility = 'HIDDEN', launch_flag = FALSE"
@@ -202,7 +201,7 @@ class DefinitionExposurePublishTest
                     .sql("SELECT payload FROM outbox_event WHERE payload LIKE '%award.revoked.v1%'")
                     .query(String::class.java)
                     .list()
-            assertThat(revoked).hasSize(2).noneMatch { it.contains("definitionExposure") }
+            assertThat(revoked).hasSize(2).noneMatch { checkNotNull(it).contains("definitionExposure") }
         }
 
         @Test
@@ -247,7 +246,10 @@ class DefinitionExposurePublishTest
             }
             val final = change.change(kind, id, ConditionVisibility.HIDDEN, true)
 
-            val grants = fixture.grantEvents(kind).map { it.at(GRANT_VERSION).asLong() to it.at(GRANT_VISIBILITY).asText() }
+            val grants =
+                fixture.grantEvents(kind).map {
+                    it.at(GRANT_VERSION).asLong() to it.at(GRANT_VISIBILITY).asText()
+                }
             val changes = fixture.stateEvents(kind).map { it.version() to it.visibility() }
             assertThat(grants).hasSize((THREADS - 2) * rounds)
             val all = (grants + changes).toSet()

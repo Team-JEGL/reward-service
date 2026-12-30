@@ -60,11 +60,16 @@ class DefinitionExposureVersionMigrationTest {
     private fun insertTitle(
         jdbc: JdbcTemplate,
         id: UUID,
-    ) = jdbc.update("INSERT INTO title_definition (id, names, text_style_key) VALUES (?, '{\"en\":\"Fake\"}', 'ink')", id)
+    ) = jdbc.update(
+        "INSERT INTO title_definition (id, names, text_style_key) " +
+            "VALUES (?, '{\"en\":\"Fake\"}', 'ink')",
+        id,
+    )
 
     private fun insertOutbox(jdbc: JdbcTemplate) =
         jdbc.update(
-            "INSERT INTO outbox_event (id, topic, partition_key, payload, created_at) VALUES (?, 't', 'k', '{}', now())",
+            "INSERT INTO outbox_event (id, topic, partition_key, payload, created_at) " +
+                "VALUES (?, 't', 'k', '{}', now())",
             newId(),
         )
 
