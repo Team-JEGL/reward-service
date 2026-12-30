@@ -59,11 +59,9 @@ internal data class BadgeRevocationSnapshot(
     val publishedOutboxCount: Int get() = outbox.count { it.published }
     val unpublishedOutboxCount: Int get() = outbox.count { !it.published }
 
-    fun identityByAwardId(): Map<UUID, Pair<UUID, UUID>> =
-        awards.associate { it.awardId to (it.revocationId to it.eventId) }
+    fun identityByAwardId() = awards.associate { it.awardId to (it.revocationId to it.eventId) }
 
-    fun withoutPublicationState(): BadgeRevocationSnapshot =
-        copy(outbox = outbox.map { it.copy(published = false) })
+    fun withoutPublicationState() = copy(outbox = outbox.map { it.copy(published = false) })
 }
 
 /**
